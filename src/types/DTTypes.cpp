@@ -43,7 +43,7 @@ Result<ComplexDeathMap> ComplexDeathMap::fromLegacy(const Deaths& deaths, bool r
 
     for (const auto& [key, count] : deaths) {
         if (count < 0)
-            return Err("Negative death count in legacy death \"{}\"", key);
+            continue;
         if (count == 0)
             continue;
 
@@ -52,8 +52,10 @@ Result<ComplexDeathMap> ComplexDeathMap::fromLegacy(const Deaths& deaths, bool r
         if (runKeys) {
             auto splitResult = StatsManager::splitRunKey(key);
 
-            if (splitResult.isErr())
-                return Err("Invalid legacy run \"{}\"", key);
+            if (splitResult.isErr()) {
+                log::error("Failed to split run key \"{}\": {}", key, splitResult.unwrapErr());
+                continue;
+            }
             
             auto run = std::move(splitResult).unwrap();
 
@@ -62,22 +64,28 @@ Result<ComplexDeathMap> ComplexDeathMap::fromLegacy(const Deaths& deaths, bool r
         }
         else {
             auto runNum = geode::utils::numFromString<int>(key);
-            if (runNum.isErr())
-                return Err("Invalid legacy death percent \"{}\"", key);
+            if (runNum.isErr()) {
+                log::error("Failed to parse run number from key \"{}\": {}", key, runNum.unwrapErr());
+                continue;
+            }
 
             end = runNum.unwrap();
         }
 
         auto endPercent = ComplexPercent::fromPercent(end);
-        if (endPercent.isErr())
-            return Err("Invalid legacy run end in run \"{}\"", key);
+        if (endPercent.isErr()) {
+            log::error("Invalid legacy run end in run \"{}\": {}", key, endPercent.unwrapErr());
+            continue;
+        }
 
         std::optional<ComplexPercent> startPercent;
 
         if (start.has_value()) {
             auto parsedStart = ComplexPercent::fromPercent(start.value());
-            if (parsedStart.isErr())
-                return Err("Invalid legacy run start in run \"{}\"", key);
+            if (parsedStart.isErr()) {
+                log::error("Invalid legacy run start in run \"{}\": {}", key, parsedStart.unwrapErr());
+                continue;
+            }
             
             startPercent = parsedStart.unwrap();
         }

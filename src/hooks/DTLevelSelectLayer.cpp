@@ -1,6 +1,7 @@
 #include "DTLevelSelectLayer.hpp"
 
 #include <nodes/DTLayer.hpp>
+#include <utils/Settings.hpp>
 
 bool DTLevelSelectLayer::init(int page) {
     if (!LevelSelectLayer::init(page)) return false;
@@ -8,6 +9,8 @@ bool DTLevelSelectLayer::init(int page) {
     auto robBtnMenu = getChildByID("info-menu");
 
     CCPoint robBtnPos = {0, 0};
+
+    schedule(schedule_selector(DTLevelSelectLayer::changeButtonVisibility));
 
     if (robBtnMenu) {
         m_fields->m_robDTButton = static_cast<CCMenuItemSpriteExtra*>(robBtnMenu->getChildByID("death-tracker-button"));
@@ -19,10 +22,23 @@ bool DTLevelSelectLayer::init(int page) {
         }
 
         robBtnMenu->updateLayout();
+
+        if (Settings::getRobButtons() && m_fields->m_robDTButton) {
+            m_fields->m_robDTButton->setVisible(true);
+            m_fields->m_robDTButton->setEnabled(true);
+            robBtnMenu->updateLayout();
+            m_fields->m_robDTButton->setTarget(this, menu_selector(DTLevelSelectLayer::openDTLayer));
+            return true;
+        }
+    }
+    else {
+        return true;
     }
 
     auto s = CCSprite::createWithSpriteFrameName("GJ_plainBtn_001.png");
     auto s2 = CCSprite::createWithSpriteFrameName("miniSkull_001.png");
+    if (!s || !s2) return true;
+
     s2->setPosition(s->getContentSize() / 2);
     s->addChild(s2);
     s->setScale(0.75f);
@@ -42,8 +58,6 @@ bool DTLevelSelectLayer::init(int page) {
     m_fields->m_dtButton->setVisible(getLevelForCurrentPage().has_value());
     m_fields->m_dtButton->setEnabled(getLevelForCurrentPage().has_value());
 
-    schedule(schedule_selector(DTLevelSelectLayer::changeButtonVisibility));
-
     return true;
 }
 
@@ -57,19 +71,23 @@ void DTLevelSelectLayer::openDTLayer(CCObject*) {
 }
 
 std::optional<GJGameLevel*> DTLevelSelectLayer::getLevelForCurrentPage() {
+    if (!m_scrollLayer || !m_scrollLayer->m_dynamicObjects) return std::nullopt;
+
+    int pageCount = m_scrollLayer->m_dynamicObjects->count();
+    if (pageCount <= 0) return std::nullopt;
+
     int realPage;
 
     if (m_scrollLayer->m_page < 0) {
-        int N = m_scrollLayer->m_dynamicObjects->count();
         int x = std::abs(m_scrollLayer->m_page);
 
-        int remainder = x % N;
-        realPage = (N) - remainder;
+        int remainder = x % pageCount;
+        realPage = pageCount - remainder;
 
-        if (realPage == m_scrollLayer->m_dynamicObjects->count()) realPage = 0;
+        if (realPage == pageCount) realPage = 0;
     }
     else {
-        realPage = m_scrollLayer->m_page % m_scrollLayer->m_dynamicObjects->count();
+        realPage = m_scrollLayer->m_page % pageCount;
     }
 
     auto level = m_scrollLayer->m_dynamicObjects->objectAtIndex(realPage);
@@ -88,8 +106,13 @@ std::optional<GJGameLevel*> DTLevelSelectLayer::getLevelForCurrentPage() {
 
 void DTLevelSelectLayer::changeButtonVisibility(float) {
     bool hasLevel = getLevelForCurrentPage().has_value();
-    m_fields->m_dtButton->setVisible(hasLevel);
-    m_fields->m_dtButton->setEnabled(hasLevel);
 
-    m_fields->m_robDTButton->setVisible(false);
+    if (m_fields->m_dtButton) {
+        m_fields->m_dtButton->setVisible(hasLevel);
+        m_fields->m_dtButton->setEnabled(hasLevel);
+    }
+
+    if (m_fields->m_robDTButton) {
+        m_fields->m_robDTButton->setVisible(Settings::getRobButtons() && hasLevel);
+    }
 }

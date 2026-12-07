@@ -124,6 +124,7 @@ bool DTLayer::init(GJGameLevel* const& level) {
     verSmokeParticle->runAction(CCParticleFadeTo::create(.5f, 255));
 
     verStarsParticle->stopAllActions();
+    verStarsParticle->setVisible(AuthManager::isDoner());
     verStarsParticle->runAction(CCParticleFadeTo::create(.5f, 255));
 
     float height = 60;
@@ -1336,7 +1337,11 @@ void DTLayer::onClose(CCObject* sender) {
     verSmokeParticle->runAction(CCParticleFadeTo::create(.2f, 0));
 
     verStarsParticle->stopAllActions();
+#if defined(GEODE_IS_MOBILE)
+    verStarsParticle->setVisible(false);
+#else
     verStarsParticle->runAction(CCParticleFadeTo::create(.2f, 0));
+#endif
 
     Popup::onClose(sender);
 }

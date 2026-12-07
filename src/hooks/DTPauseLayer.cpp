@@ -16,7 +16,7 @@ void DTPauseLayer::customSetup() {
 
     if (!sideMenu) return;
 
-    auto robDTButton = sideMenu->getChildByID("death-tracker-button");
+    auto robDTButton = static_cast<CCMenuItemSpriteExtra*>(sideMenu->getChildByID("death-tracker-button"));
 
     if (robDTButton) {
         robDTButton->setVisible(false);
@@ -24,6 +24,13 @@ void DTPauseLayer::customSetup() {
     }
 
     if (!Settings::getPauseMenuEnabled()) return;
+
+    if (Settings::getRobButtons() && robDTButton) {
+        robDTButton->setVisible(true);
+        sideMenu->updateLayout();
+        robDTButton->setTarget(this, menu_selector(DTPauseLayer::onDTMiniMenuOpened));
+        return;
+    }
 
     auto s = CCSprite::createWithSpriteFrameName("GJ_plainBtn_001.png");
     auto s2 = CCSprite::createWithSpriteFrameName("miniSkull_001.png");

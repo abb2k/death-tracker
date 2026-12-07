@@ -9,12 +9,19 @@ bool DTEditLevelLayer::init(GJGameLevel* level) {
     auto robBtnMenu = getChildByID("level-actions-menu");
 
     if (robBtnMenu) {
-        auto robDTButton = robBtnMenu->getChildByID("death-tracker-button");
+        auto robDTButton = static_cast<CCMenuItemSpriteExtra*>(robBtnMenu->getChildByID("death-tracker-button"));
 
         if (robDTButton)
             robDTButton->setVisible(false);
 
         robBtnMenu->updateLayout();
+
+        if (Settings::getRobButtons()) {
+            robDTButton->setVisible(true);
+            robBtnMenu->updateLayout();
+            robDTButton->setTarget(this, menu_selector(DTEditLevelLayer::openDTLayer));
+            return true;
+        }
     }
 
     auto s = CCSprite::createWithSpriteFrameName("GJ_plainBtn_001.png");

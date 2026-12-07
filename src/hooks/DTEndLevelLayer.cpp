@@ -8,8 +8,10 @@ void DTEndLevelLayer::customSetup() {
 
     auto robBtnMenu = m_mainLayer->getChildByID("button-menu");
 
+    CCMenuItemSpriteExtra* robDTButton = nullptr;
+
     if (robBtnMenu) {
-        auto robDTButton = robBtnMenu->getChildByID("death-tracker-button");
+        robDTButton = static_cast<CCMenuItemSpriteExtra*>(robBtnMenu->getChildByID("death-tracker-button"));
 
         if (robDTButton)
             robDTButton->setVisible(false);
@@ -18,6 +20,13 @@ void DTEndLevelLayer::customSetup() {
     }
 
     if (!Settings::getCompleteMenuEnabled()) return;
+
+    if (Settings::getRobButtons() && robDTButton) {
+        robDTButton->setVisible(true);
+        robBtnMenu->updateLayout();
+        robDTButton->setTarget(this, menu_selector(DTEndLevelLayer::openDTLayer));
+        return;
+    }
 
     auto s = CCSprite::createWithSpriteFrameName("GJ_plainBtn_001.png");
     auto s2 = CCSprite::createWithSpriteFrameName("miniSkull_001.png");

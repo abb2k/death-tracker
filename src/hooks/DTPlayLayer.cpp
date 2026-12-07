@@ -341,6 +341,17 @@ void DTPlayLayer::levelComplete() {
         
     saveRun();
 
+    if (m_fields->m_fzeroToSave.size()) {
+        StatsManager::logDeaths(m_fields->m_fzeroToSave);
+        m_fields->m_fzeroToSave.clear();
+        m_fields->m_fzeroEndTimestamps.clear();
+    }
+
+    if (m_fields->m_runsToSave.size()) {
+        StatsManager::logRuns(m_fields->m_runsToSave);
+        m_fields->m_runsToSave.clear();
+    }
+
     m_fields->m_nolcip = false;
     m_fields->m_speedhack = false;
     m_fields->m_disabledCheat = nullptr;
@@ -417,6 +428,10 @@ float DTPlayLayer::getActualProgress() {
 void DTPlayLayer::onExit() {
     PlayLayer::onExit();
     if (m_fields->m_didJustPause) return;
+
+    if (m_fields->m_hasRespawned) {
+        saveRun();
+    }
 
     if (m_fields->m_fzeroToSave.size()) {
         StatsManager::logDeaths(m_fields->m_fzeroToSave);

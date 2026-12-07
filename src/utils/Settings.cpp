@@ -92,3 +92,7 @@ int Settings::getDecimalPrecision() {
 bool Settings::getPreloadLinked() {
     return Mod::get()->getSettingValue<bool>("preload-linked");
 }
+
+bool Settings::getRobButtons() {
+    return Mod::get()->getSettingValue<bool>("rob-buttons");
+}

@@ -1,66 +1,41 @@
 #include "DTProfilePage.hpp"
 
-// #include <alphalaneous.badgify/Badgify.hpp>
+#include <managers/AuthManager.hpp>
 
 void DTProfilePage::loadPageFromUserInfo(GJUserScore* user) {
     ProfilePage::loadPageFromUserInfo(user);
 
-    if (!user || !Loader::get()->isModLoaded("jouca.badgesapi") || Loader::get()->isModLoaded("alphalaneous.badgify")) return;
+    if (!user || !Loader::get()->isModLoaded("jouca.badgesapi") || !Loader::get()->isModLoaded("dasshu.badgified")) return;
 
-    checkUserDonorBadge(user->m_accountID, [this, user](bool isDonor) {
-        if (!isDonor) return;
+    int accountID = user->m_accountID;
+    std::string username = user->m_userName;
 
-        DTProfilePage::createBadge(
+    AuthManager::getDonors([
+        self = WeakRef(this),
+        accountID,
+        username = std::move(username)
+    ](std::vector<int> donors) mutable {
+        auto page = self.lock();
+        if (!page || std::ranges::find(donors, accountID) == donors.end()) return;
+
+        page->createBadge(
             "doner-badge",
             "Death Tracker Donator",
-            fmt::format("<cg>{}</c> has <cs>donated</c> to the development of\n<cc>Death Tracker</c>! :D", user->m_userName),
+            fmt::format("<cg>{}</c> has <cs>donated</c> to the development of\n<cc>Death Tracker</c>! :D", username),
             -1
         );
     });
 }
 
-void DTProfilePage::checkUserDonorBadge(int userAccID, Function<void(bool)> callback) {
-    auto req = web::WebRequest();
-    req.param("accountID", userAccID);
-
-    async::spawn(
-        req.get("https://api.abb2k.me/death-tracker/v1/get-doners"),
-        [userAccID, callback = std::move(callback)](web::WebResponse response) mutable {
-            auto runCallback = [callback = std::move(callback)](bool result) mutable {
-                Loader::get()->queueInMainThread([callback = std::move(callback), result]() mutable {
-                    callback(result);
-                });
-            };
-
-            if (!response.ok() || response.json().isErr()) {
-                runCallback(false);
-                return;
-            }
-
-            auto json = std::move(response.json()).unwrap();
-
-            auto donorsRes = json["data"].as<std::vector<int>>();
-
-            if (donorsRes.isErr()) {
-                runCallback(false);
-                return;
-            }
-
-            auto donors = std::move(donorsRes).unwrap();
-
-            if (std::ranges::find(donors, userAccID) == donors.end()) {
-                runCallback(false);
-                return;
-            }
-
-            runCallback(true);
-        }
-    );
-}
-
 void DTProfilePage::createBadge(std::string_view ID, std::string_view name, std::string_view description, const int& orderPrio){
+    if (!m_mainLayer) return;
+
     auto username_menu = typeinfo_cast<CCMenu*>(m_mainLayer->getChildByIDRecursive("username-menu"));
+    if (!username_menu || username_menu->getChildByID(fmt::format("{}-badge", ID))) return;
+
     auto yourBadge = CCSprite::createWithSpriteFrameName(fmt::format("{}.png"_spr, ID).c_str());
+    if (!yourBadge) return;
+
     yourBadge->setScale(.85f);
     auto bButton = CCMenuItemSpriteExtra::create(
         yourBadge,
@@ -68,6 +43,8 @@ void DTProfilePage::createBadge(std::string_view ID, std::string_view name, std:
         this,
         menu_selector(DTProfilePage::onBadgeClicked)
     );
+    if (!bButton) return;
+
     bButton->setID(fmt::format("{}-badge", ID));
     bButton->setZOrder(-orderPrio);
     username_menu->addChild(bButton);
@@ -110,23 +87,23 @@ void DTProfilePage::onBadgeClicked(CCObject* sender){
 //             return;
 //         }
 
-//         BadgesAPI::showBadge(badge);
+//         showBadge(badge);
 //     });
 // }
 
-// $on_mod(Loaded) {
-//     alpha::badgify::registerBadge(
-//         "doner-badge"_spr,
-//         "Death Tracker Donator",
-//         "<cg>This user</c> has <cs>donated</c> to the development of\n<cc>Death Tracker</c>! :D",
-//         [] (const alpha::badgify::Badge& badge) {
-//             CCSprite* theBadgeSprite = CCSprite::createWithSpriteFrameName("doner-badge.png"_spr);
+$on_mod(Loaded) {
+    registerBadge(
+        "doner-badge"_spr,
+        "Death Tracker Donator",
+        "<cg>This user</c> has <cs>donated</c> to the development of\n<cc>Death Tracker</c>! :D",
+        [] (const Badge& badge) {
+            CCSprite* theBadgeSprite = CCSprite::createWithSpriteFrameName("doner-badge.png"_spr);
 
-//             DTProfilePage::checkUserDonorBadge(badge.user.data()->m_accountID, [badge, spr = geode::Ref(theBadgeSprite)](bool isDonor) mutable {
-//                 if (isDonor) {
-//                     alpha::badgify::showBadge(badge, spr);
-//                 }
-//             });
-//         }
-//     );
-// };
+            AuthManager::getDonors([badge, spr = geode::Ref(theBadgeSprite)](std::vector<int> donors) mutable {
+                if (std::ranges::find(donors, badge.user.data()->m_accountID) != donors.end()) {
+                    showBadge(badge, spr);
+                }
+            });
+        }
+    );
+};

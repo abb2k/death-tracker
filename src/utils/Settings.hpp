@@ -21,4 +21,5 @@ public:
     static bool is12HourClockFormat();
     static int getDecimalPrecision();
     static bool getPreloadLinked();
+    static bool getRobButtons();
 };

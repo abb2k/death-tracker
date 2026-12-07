@@ -175,6 +175,12 @@
 			"type": "title",
 			"name": "Customazation"
 		},
+		"rob-buttons": {
+			"name": "Rob Buttons",
+			"description": "Use the robtop version of the buttons",
+			"type": "bool",
+			"default": false
+		},
 		"pause-menu": {
 			"name": "Pause Menu Button",
 			"description": "Adds the tracker button to the pause menu.",
@@ -238,8 +244,8 @@
 	"dependencies": {
 		"geode.node-ids": ">=v1.23.3",
 		"cvolton.level-id-api": ">=v2.0.1",
-		"alphalaneous.badgify": {
-			"version": ">=v1.0.7",
+		"dasshu.badgified": {
+			"version": ">=v1.0.5",
 			"required": false
 		},
 		"timestepyt.heisbehindthetree": {

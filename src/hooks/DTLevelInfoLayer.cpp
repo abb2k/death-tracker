@@ -1,6 +1,7 @@
 #include "DTLevelInfoLayer.hpp"
 
 #include <nodes/DTLayer.hpp>
+#include <utils/Settings.hpp>
 
 bool DTLevelInfoLayer::init(GJGameLevel* p0, bool p1) {
     if (!LevelInfoLayer::init(p0, p1)) return false;
@@ -8,12 +9,19 @@ bool DTLevelInfoLayer::init(GJGameLevel* p0, bool p1) {
     auto robDTMenu = getChildByID("death-tracker-menu");
 
     if (robDTMenu) {
-        auto dtbtn = robDTMenu->getChildByID("death-tracker-button");
+        auto dtbtn = static_cast<CCMenuItemSpriteExtra*>(robDTMenu->getChildByID("death-tracker-button"));
 
         if (dtbtn)
             dtbtn->setVisible(false);
 
         robDTMenu->updateLayout();
+
+        if (Settings::getRobButtons()) {
+            dtbtn->setVisible(true);
+            robDTMenu->updateLayout();
+            dtbtn->setTarget(this, menu_selector(DTLevelInfoLayer::openDTLayer));
+            return true;
+        }
     }
         
 

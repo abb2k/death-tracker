@@ -1,8 +1,10 @@
 #pragma once
 
 #include <Geode/modify/ProfilePage.hpp>
+#include <dasshu.badgified/Badgified.hpp>
 
 using namespace geode::prelude;
+using namespace dasshu::badgified;
 
 class $modify(DTProfilePage, ProfilePage) {
 public:
@@ -15,8 +17,6 @@ private:
     void createBadge(std::string_view ID, std::string_view name, std::string_view description, const int& orderPrio);
 
     void onBadgeClicked(CCObject* sender);
-
-    static void checkUserDonorBadge(int userAccID, Function<void(bool)> callback);
     
-    //static void isUserInBadge(std::string_view badgeID, const int& accountID, const Badge& badge);
+    // static void isUserInBadge(std::string_view badgeID, const int& accountID, const Badge& badge);
 };
