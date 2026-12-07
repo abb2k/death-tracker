@@ -4529,6 +4529,122 @@ void DTLayer::CleanGetStats() {
         m_MyLevelStats = Ok(stats);
     }
 
+    if (m_Level && m_MyLevelStats.isOk() && !m_MyLevelStats.unwrap().m_metadata.m_didPortRobtopData) {
+        auto parseRobtopDeaths = [](std::string const& data, bool startPos) -> Result<ComplexDeathMap> {
+            ComplexDeathMap deaths;
+            if (data.empty())
+                return Ok(std::move(deaths));
+
+            auto values = utils::string::split(data, ",");
+            auto valuesPerDeath = startPos ? 3 : 2;
+            if (values.size() % valuesPerDeath != 0)
+                return Err("Invalid RobTop death data");
+
+            for (size_t i = 0; i < values.size(); i += valuesPerDeath) {
+                auto endResult = geode::utils::numFromString<int>(values[i + (startPos ? 1 : 0)]);
+                auto countResult = geode::utils::numFromString<int>(values[i + (startPos ? 2 : 1)]);
+                if (endResult.isErr() || countResult.isErr())
+                    return Err("Invalid RobTop death data");
+
+                auto end = endResult.unwrap();
+                auto count = countResult.unwrap();
+                if (count <= 0)
+                    continue;
+
+                auto endPercentResult = ComplexPercent::fromPercent(end);
+                if (endPercentResult.isErr())
+                    return Err("Invalid RobTop death percentage");
+
+                std::optional<ComplexPercent> startPercent;
+                if (startPos) {
+                    auto startResult = geode::utils::numFromString<int>(values[i]);
+                    if (startResult.isErr())
+                        return Err("Invalid RobTop death data");
+
+                    auto parsedStart = ComplexPercent::fromPercent(startResult.unwrap());
+                    if (parsedStart.isErr())
+                        return Err("Invalid RobTop start-position percentage");
+                    startPercent = parsedStart.unwrap();
+                }
+
+                ComplexDeath death{
+                    .m_runStartPercent = startPercent,
+                    .m_runEndPercent = endPercentResult.unwrap(),
+                    .m_deaths = static_cast<uint64_t>(count)
+                };
+                GEODE_UNWRAP(deaths.insert(std::move(death)));
+            }
+
+            return Ok(std::move(deaths));
+        };
+
+        auto stats = m_MyLevelStats.unwrap();
+        GeneralData portedGeneral;
+        if (stats.m_from0.isOk())
+            portedGeneral = stats.m_from0.unwrap();
+        else if (stats.m_from0.unwrapErr().m_code != 1)
+            Notification::create(
+                fmt::format("Failed to port RobTop death data! {}", stats.m_from0.unwrapErr().m_error),
+                NotificationIcon::Error
+            )->show();
+
+        auto deathsResult = parseRobtopDeaths(m_Level->m_deathsPerPercent, false);
+        auto runsResult = parseRobtopDeaths(m_Level->m_startPosDeathCounts, true);
+        if ((stats.m_from0.isOk() || stats.m_from0.unwrapErr().m_code == 1)
+            && deathsResult.isOk() && runsResult.isOk()) {
+            auto reconcileRobtopDeaths = [](ComplexDeathMap& target, ComplexDeathMap const& robtop) {
+                for (auto const& [key, robtopDeath] : robtop.m_records) {
+                    auto [it, inserted] = target.m_records.try_emplace(key, robtopDeath);
+                    if (!inserted) {
+                        it->second.m_deaths = std::max(it->second.m_deaths, robtopDeath.m_deaths);
+                    }
+                }
+            };
+
+            auto robtopDeaths = deathsResult.unwrap();
+            auto robtopRuns = runsResult.unwrap();
+            reconcileRobtopDeaths(portedGeneral.m_deaths, robtopDeaths);
+            reconcileRobtopDeaths(portedGeneral.m_runs, robtopRuns);
+
+            double robtopBest = 0;
+            for (auto const& [key, death] : robtopDeaths.m_records) {
+                robtopBest = std::max(robtopBest, death.m_runEndPercent.asPercent());
+            }
+            robtopBest = std::max(robtopBest, static_cast<double>(m_Level->m_newNormalPercent2.value()));
+            if (robtopBest > 0)
+                portedGeneral.m_newBests.insert(robtopBest);
+
+            auto robtopPlaytime = static_cast<uint64_t>(std::max(0, m_Level->m_totalPlayTime)) * 1000000000ULL;
+            portedGeneral.m_playtimeGeneral.m_playtimeF0 = std::max(
+                portedGeneral.m_playtimeGeneral.m_playtimeF0,
+                robtopPlaytime
+            );
+
+            auto generalSaveResult = StatsManager::setGeneral(portedGeneral, stats.m_levelKey);
+            if (generalSaveResult.isOk()) {
+                stats.m_from0 = Ok(portedGeneral);
+                stats.m_metadata.m_didPortRobtopData = true;
+                auto metadataSaveResult = StatsManager::setMetadata(stats.m_metadata, stats.m_levelKey);
+                if (metadataSaveResult.isOk())
+                    m_MyLevelStats = Ok(stats);
+                else
+                    Notification::create(
+                        fmt::format("Failed to finish porting RobTop death data! {}", metadataSaveResult.unwrapErr()),
+                        NotificationIcon::Error
+                    )->show();
+            }
+            else {
+                Notification::create(
+                    fmt::format("Failed to save RobTop death data! {}", generalSaveResult.unwrapErr()),
+                    NotificationIcon::Error
+                )->show();
+            }
+        }
+        else if (deathsResult.isErr() || runsResult.isErr()) {
+            Notification::create("Failed to parse RobTop death data!", NotificationIcon::Error)->show();
+        }
+    }
+
     StatsManager::setCurrentLevel(m_Level);
 
     DTLayer::UpdateSharedStats();

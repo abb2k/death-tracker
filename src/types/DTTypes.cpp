@@ -818,6 +818,75 @@ matjson::Value matjson::Serialize<std::map<int, int>>::toJson(const std::map<int
     }
     return matjson::Value(obj);
 }
+Result<LevelMetadata> matjson::Serialize<LevelMetadata>::fromJson(const matjson::Value& value) {
+
+    LevelMetadata stats;
+    if (value.contains("RunsToSave")) {
+        auto oldRunsToSave = value["RunsToSave"].as<std::set<int>>().unwrapOr(std::set<int>{});
+
+        for (const auto& runToSave : oldRunsToSave)
+            stats.m_runsToShow.insert({runToSave, runToSave});
+    }
+    else {
+        GEODE_UNWRAP_INTO(stats.m_runsToShow, value["RunsToShow"].as<std::map<int, int>>());
+    }
+    if (value.contains("trackAnyRun")) {
+        GEODE_UNWRAP_INTO(stats.m_showAnyRun, value["trackAnyRun"].asBool());
+    }
+    else {
+        GEODE_UNWRAP_INTO(stats.m_showAnyRun, value["showAnyRun"].asBool());
+    }
+
+    GEODE_UNWRAP_INTO(stats.m_linkedLevels, value["LinkedLevels"].as<std::set<std::string>>());
+    GEODE_UNWRAP_INTO(stats.m_levelName, value["levelName"].asString());
+    GEODE_UNWRAP_INTO(stats.m_attempts, value["attempts"].asInt());
+    GEODE_UNWRAP_INTO(stats.m_difficulty, value["difficulty"].asInt());
+    GEODE_UNWRAP_INTO(stats.m_hideUpto, value["hideUpto"].asInt());
+    GEODE_UNWRAP_INTO(stats.m_realEndPercent, value["realEndPercent"].asInt());
+    GEODE_UNWRAP_INTO(stats.m_resetAsDeath, value["resetAsDeath"].asBool());
+    if (value.contains("autoBackup")) {
+        GEODE_UNWRAP_INTO(stats.m_autoBackup, value["autoBackup"].asBool());
+    }
+    if (value.contains("sections")) {
+        GEODE_UNWRAP_INTO(stats.m_sections, value["sections"].as<std::vector<Section>>());
+    }
+    if (value.contains("hasGottenDataFromPT")) {
+        GEODE_UNWRAP_INTO(stats.m_hasGottenDataFromPT, value["hasGottenDataFromPT"].asBool());
+    }
+    if (value.contains("sessionGroups")) {
+        GEODE_UNWRAP_INTO(stats.m_sessionGroups, value["sessionGroups"].as<std::vector<SessionCategory>>());
+    }
+    if (value.contains("sharedRunToShow")) {
+        GEODE_UNWRAP_INTO(stats.m_sharedRunToShow, value["sharedRunToShow"].asInt());
+    }
+
+    if (value.contains("didPortRobtopData")) {
+        GEODE_UNWRAP_INTO(stats.m_didPortRobtopData, value["didPortRobtopData"].asBool());
+    }
+
+    return Ok(stats);
+}
+
+matjson::Value matjson::Serialize<LevelMetadata>::toJson(const LevelMetadata& value) {
+    matjson::Value obj = matjson::makeObject({
+        { "RunsToShow", value.m_runsToShow },
+        { "showAnyRun", value.m_showAnyRun },
+        { "LinkedLevels", value.m_linkedLevels },
+        { "levelName", value.m_levelName },
+        { "attempts", value.m_attempts },
+        { "difficulty", value.m_difficulty },
+        { "hideUpto", value.m_hideUpto },
+        { "realEndPercent", value.m_realEndPercent },
+        { "resetAsDeath", value.m_resetAsDeath },
+        { "autoBackup", value.m_autoBackup },
+        { "sections", value.m_sections },
+        { "hasGottenDataFromPT", value.m_hasGottenDataFromPT },
+        { "sessionGroups", value.m_sessionGroups },
+        { "sharedRunToShow", value.m_sharedRunToShow },
+        { "didPortRobtopData", value.m_didPortRobtopData }
+    });
+    return obj;
+}
 
 Result<DTLabelInfo> matjson::Serialize<DTLabelInfo>::fromJson(const matjson::Value& value) {
     DTLabelInfo info;
