@@ -1,5 +1,16 @@
 # Changelog
 
+## v3.1.5
+- fixed outdated attempt counts in the link menu for older saves
+- added the option to use the robtop death tracker buttons
+- fixed donor particles not disappearing on android
+- made the attempt of level exit track
+- fixed a crash in profile page
+- replaced badgify support with badgified support
+- added automatic conversion of robtop death tracker data to the mods save
+- made deaths save on completion
+- small fixes
+
 ## v3.1.4
 - update layout added to level info layer and pause layer
 
@@ -36,7 +47,6 @@
 - cheat detection now flags runs as cheatec instead of outright deleting ur runs
 - added the "cheatedGeneral" "cheatedRuns" and "cheatedAttempts" to display your cheat flagged runs
 - improved link menu loading time
-
 - fixed lots of bugs
 
 ## v3.0.9

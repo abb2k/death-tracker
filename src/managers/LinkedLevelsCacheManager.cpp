@@ -15,9 +15,11 @@ void LinkedLevelsCacheManager::getLinkedLevels(
     m_getLevelsTask = async::spawn(
         getLevelsFuture(std::move(progressCallback)),
         [completionCallback = std::move(completionCallback)](GetLevelsFuture::Output out) mutable {
-            m_data = std::move(out);
-
-            completionCallback(m_data);
+            geode::queueInMainThread([levels = std::move(out), completionCallback = std::move(completionCallback)]() mutable {
+                refreshAttempts(levels);
+                m_data = std::move(levels);
+                completionCallback(m_data);
+            });
         }
     );
 }
@@ -61,4 +63,33 @@ GetLevelsFuture LinkedLevelsCacheManager::getLevelsFuture(
     }
     
     co_return metadatas;
+}
+
+void LinkedLevelsCacheManager::refreshAttempts(std::vector<LinkData>& levels) {
+    auto levelManager = GameLevelManager::sharedState();
+    for (auto& level : levels) {
+        auto [levelID, levelType] = StatsManager::splitLevelKey(level.m_levelKey);
+        auto parsedLevelID = utils::numFromString<int>(levelID);
+        if (parsedLevelID.isErr()) continue;
+
+        GJGameLevel* gameLevel = nullptr;
+        auto id = parsedLevelID.unwrap();
+        if (levelType == "local")
+            gameLevel = levelManager->getMainLevel(id, true);
+        else if (levelType == "editor")
+            gameLevel = levelManager->getLocalLevel(id);
+        else if (levelType == "daily")
+            gameLevel = levelManager->getSavedDailyLevelFromLevelID(id);
+        else if (levelType == "gauntlet")
+            gameLevel = levelManager->getSavedGauntletLevel(id);
+        else if (levelType == "online")
+            gameLevel = levelManager->getSavedLevel(id);
+
+        if (!gameLevel || level.m_metadata.m_attempts == gameLevel->m_attempts) continue;
+
+        level.m_metadata.m_attempts = gameLevel->m_attempts;
+        auto metadataResult = StatsManager::setMetadata(level.m_metadata, level.m_levelKey);
+        if (metadataResult.isErr())
+            log::error("Failed to refresh attempts for level {}: {}", level.m_levelKey, metadataResult.unwrapErr());
+    }
 }

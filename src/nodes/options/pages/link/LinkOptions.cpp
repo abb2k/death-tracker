@@ -352,11 +352,8 @@ void LinkOptions::getAllLevelsData() {
             });
         },
         [callbackOwner](GetLevelsFuture::Output const& val) {
-            auto levels = val;
-            geode::queueInMainThread([callbackOwner, levels = std::move(levels)]() {
-                if (auto* self = callbackOwner->load(std::memory_order_acquire))
-                    self->onGetLevels(levels);
-            });
+            if (auto* self = callbackOwner->load(std::memory_order_acquire))
+                self->onGetLevels(val);
         }
     );
 }

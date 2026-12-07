@@ -32,4 +32,6 @@ private:
     static std::vector<LinkData> m_data;
 
     static arc::TaskHandle<void> m_getLevelsTask;
+
+    static void refreshAttempts(std::vector<LinkData>& levels);
 };

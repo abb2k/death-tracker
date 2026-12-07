@@ -1,5 +1,5 @@
 {
-	"geode": "6.0.0",
+	"geode": "6.1.0",
 	"gd": {
         "android": "2.2091",
         "win": "2.2091",
@@ -8,7 +8,7 @@
     },
 	"id": "elohmrow.death_tracker",
 	"name": "Death Tracker",
-	"version": "v3.1.4",
+	"version": "v3.1.5",
 	"developer": "abb2k",
 	"description": "Tracks your deaths at every percentage",
 	"links": {
