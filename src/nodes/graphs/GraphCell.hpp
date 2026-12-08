@@ -94,16 +94,6 @@ private:
     CCSprite* m_outerColor;
     CCSprite* m_innerColor;
 
-    void onArrowUp(CCObject*);
-    void onArrowDown(CCObject*);
-    void onOptions(CCObject*);
-
-    void checkForOptVisibilityChange();
-
-    void setSessionOptionsVisible(bool visible);
-    void setRunOptionsVisible(bool visible);
-    void setSectionOptionsVisible(bool visible);
-
     CCNode* m_sessionContainer;
     CCMenu* m_sectionContainer;
     CCMenu* m_runContainer;
