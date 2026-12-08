@@ -17,6 +17,7 @@ LabelEditSpecialKeyEditorPopup* LabelEditSpecialKeyEditorPopup::create(Function<
 }
 
 bool LabelEditSpecialKeyEditorPopup::init(Function<void(const std::string&)> callback) {
+    // @geode-ignore(unknown-resource)
     if (!Popup::init(250, 170, "geode.loader/GE_square01.png"))
         return false;
     setTitle("Create Key");

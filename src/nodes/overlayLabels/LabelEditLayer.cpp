@@ -34,6 +34,7 @@ LabelEditLayer* LabelEditLayer::create() {
 
 bool LabelEditLayer::init() {
     auto winSize = CCDirector::sharedDirector()->getWinSize();
+    // @geode-ignore(unknown-resource)
     if (!Popup::init(winSize.width - 50, winSize.height - 50, "geode.loader/GE_square01.png"))
         return false;
 
@@ -806,7 +807,7 @@ void LabelEditLayer::setCurrentLabelOpacity(int opacity, bool updateInput) {
 }
 
 CCMenuItemSpriteExtra* LabelEditLayer::createAnchorButton(Anchor anchor, std::string const& text) {
-
+    // @geode-ignore(unknown-resource)
     auto bg = CCScale9Sprite::create("geode.loader/white-square.png");
 
     auto btnText = geode::Label::create(text.c_str(), "bigFont.fnt");
@@ -951,6 +952,7 @@ void LabelEditLayer::RefreshPreviewLabels() {
 
         if (selectedIndex && selectedIndex.value() == index) {
             m_currentPreviewLabel = previewLabel;
+            // @geode-ignore(unknown-resource)
             auto background = CCScale9Sprite::create("geode.loader/white-square.png");
             background->setColor({0, 255, 0});
             background->setOpacity(65);

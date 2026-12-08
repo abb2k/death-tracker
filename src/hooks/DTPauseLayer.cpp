@@ -12,7 +12,7 @@
 void DTPauseLayer::customSetup() {
     PauseLayer::customSetup();
 
-    auto sideMenu = m_layer->getChildByID("left-button-menu");
+    auto sideMenu = m_mainLayer->getChildByID("left-button-menu");
 
     if (!sideMenu) return;
 
