@@ -14,6 +14,10 @@ public:
         Run m_currentRun;
 
         bool m_lastOneDied = false;
+        bool m_ignoreUnclickedStartPosAttempt = false;
+        bool m_startPosAttemptHadClick = false;
+        bool m_startPosTrackingInitialized = false;
+        StartPosObject* m_lastStartPosObject = nullptr;
         
         bool m_nolcip = false;
         bool m_speedhack = false;

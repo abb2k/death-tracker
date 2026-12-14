@@ -219,6 +219,10 @@ void DTPlayLayer::resetLevel() {
     PlayLayer::resetLevel();
     //log::info("PlayLayer::resetLevel()");
 
+    m_fields->m_ignoreUnclickedStartPosAttempt = m_fields->m_startPosTrackingInitialized && m_fields->m_lastStartPosObject != m_startPosObject;
+    m_fields->m_startPosAttemptHadClick = false;
+    m_fields->m_lastStartPosObject = m_startPosObject;
+
     m_fields->m_levelBeaten = false;
 
     m_fields->m_hasRespawned = true;
@@ -273,6 +277,9 @@ void DTPlayLayer::destroyPlayer(PlayerObject* player, GameObject* p1) {
 }
 
 void DTPlayLayer::saveRun() {
+    if (m_fields->m_ignoreUnclickedStartPosAttempt && !m_fields->m_startPosAttemptHadClick)
+        return;
+
     if (Settings::getSafeMode()) {
         return;
     }
@@ -474,6 +481,11 @@ void DTPlayLayer::onExit() {
 
 void DTPlayLayer::startGame() {
     PlayLayer::startGame();
+
+    m_fields->m_startPosTrackingInitialized = true;
+    m_fields->m_lastStartPosObject = m_startPosObject;
+    m_fields->m_ignoreUnclickedStartPosAttempt = false;
+    m_fields->m_startPosAttemptHadClick = false;
 
     m_fields->m_hasRespawned = true;
     if (!m_fields->m_currentRun.m_start.has_value())
