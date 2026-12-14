@@ -28,11 +28,6 @@ private:
 public:
     StatsManager() = delete;
 
-    static constexpr int MainLevelIDs[] = {
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
-        5001, 5002, 5003, 5004, 3001
-    };
-
     static asp::fs::Path getSavesFolderPath();
 
     static GJGameLevel* currentLevel;
@@ -66,6 +61,7 @@ public:
     static Result<> setSession(Session& stats, const std::string& levelKey, long long sessionTime, bool updateLastPlayed);
     static Result<> setGeneral(const GeneralData& stats, GJGameLevel* const level);
     static Result<> setGeneral(const GeneralData& stats, std::string_view levelKey);
+    static Result<> updateRobtopDeathTracker(GJGameLevel* level, const GeneralData& stats);
     // add a backup into the levels backups folder
     // sessionsToSave: how many sessions to save into the backup, -1 for all, nullopt for none
     static void addBackup(const std::string& levelKey, bool saveLevelStats, std::optional<int> sessionsToSave, bool showNotifications = false);

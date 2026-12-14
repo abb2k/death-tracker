@@ -355,4 +355,6 @@ private:
     ListenerResult onDonerStateChanged(bool state);
 
     DecimalPopup* m_decimalPopup;
+
+    void onSwitchToRob(CCObject*);
 };

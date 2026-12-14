@@ -51,7 +51,8 @@ DTLayer* DTLayer::create(GJGameLevel* const& Level) {
 
 bool DTLayer::init(GJGameLevel* const& level) {
     auto winSize = CCDirector::sharedDirector()->getWinSize();
-    if (!Popup::init(winSize.width - 150, winSize.height - 30, "geode.loader/GE_square01.png"))
+    // @geode-ignore(unknown-resource)
+    if (!Popup::init(winSize.width - 115, winSize.height - 30, "geode.loader/GE_square01.png"))
         return false;
 
     m_Level = level;
@@ -385,7 +386,7 @@ bool DTLayer::init(GJGameLevel* const& level) {
 
     m_editLayoutMenu = CCMenu::create();
     m_editLayoutMenu->setEnabled(false);
-    m_editLayoutMenu->setPosition({winSize.width / 2,160});
+    m_editLayoutMenu->setPosition({winSize.width / 2, 160});
     m_editLayoutMenu->ignoreAnchorPointForPosition(false);
     m_editLayoutMenu->setAnchorPoint({0,0});
     m_mainLayer->addChild(m_editLayoutMenu);
@@ -399,7 +400,7 @@ bool DTLayer::init(GJGameLevel* const& level) {
         this,
         menu_selector(DTLayer::onApplyLayoutChanges)
     );
-    applyChangesButton->setPosition({41, -140});
+    applyChangesButton->setPosition({76 - 17.5f, -140});
     m_editLayoutMenu->addChild(applyChangesButton);
 
     m_discardChangesButtonSpr = ButtonSprite::create("Discard Changes", "goldFont.fnt", "GJ_button_06.png");
@@ -411,7 +412,7 @@ bool DTLayer::init(GJGameLevel* const& level) {
         this,
         menu_selector(DTLayer::onDiscardLayoutChanges)
     );
-    discardChangesButton->setPosition({-191, -140});
+    discardChangesButton->setPosition({-156 - 17.5f, -140});
     m_editLayoutMenu->addChild(discardChangesButton);
 
     auto mainInfo = TutorialButton::create(
@@ -578,6 +579,7 @@ bool DTLayer::init(GJGameLevel* const& level) {
     m_resetLayoutMenu->addChild(addPresetBtn);
 
     auto importBtnSpr = CCSprite::createWithSpriteFrameName("GJ_plainBtn_001.png");
+    // @geode-ignore(unknown-resource)
     auto importBtnSpr1 = CCSprite::createWithSpriteFrameName("geode.loader/install.png");
     importBtnSpr1->setPosition(importBtnSpr->getContentSize() / 2);
     importBtnSpr1->setScale(1.2f);
@@ -810,6 +812,19 @@ bool DTLayer::init(GJGameLevel* const& level) {
     onDonerStateChanged(AuthManager::isDoner());
 
     AuthManager::authForDoner();
+
+    auto switchToRobBtn = CCMenuItemSpriteExtra::create(
+        CCSprite::createWithSpriteFrameName("robDTBtn.png"_spr),
+        this,
+        menu_selector(DTLayer::onSwitchToRob)
+    );
+    auto switchToRobMenu = CCMenu::createWithItem(switchToRobBtn);
+    switchToRobMenu->setPosition({winSize.width - 5, 5});
+    switchToRobMenu->setContentSize({30, 30});
+    switchToRobMenu->setAnchorPoint({1, 0});
+    switchToRobMenu->setLayout(SimpleAxisLayout::create(Axis::Row));
+    switchToRobMenu->updateLayout();
+    this->addChild(switchToRobMenu);
 
     return true;
 }
@@ -4645,6 +4660,19 @@ void DTLayer::CleanGetStats() {
         }
     }
 
+    if (m_Level && m_MyLevelStats.isOk() && m_MyLevelStats.unwrap().m_from0.isOk()) {
+        auto syncResult = StatsManager::updateRobtopDeathTracker(
+            m_Level,
+            m_MyLevelStats.unwrap().m_from0.unwrap()
+        );
+        if (syncResult.isErr()) {
+            Notification::create(
+                fmt::format("Failed to update RobTop death data! {}", syncResult.unwrapErr()),
+                NotificationIcon::Error
+            )->show();
+        }
+    }
+
     StatsManager::setCurrentLevel(m_Level);
 
     DTLayer::UpdateSharedStats();
@@ -4968,4 +4996,10 @@ ListenerResult DTLayer::onDonerStateChanged(bool state) {
     m_specialStrings["s0"]->updateContent();
 
     return ListenerResult::Propagate;
+}
+
+void DTLayer::onSwitchToRob(CCObject*) {
+    DeathTrackerPopup::create(m_Level)->show();
+
+    DTLayer::onClose(nullptr);
 }

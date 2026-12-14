@@ -340,6 +340,167 @@ Result<> StatsManager::setGeneral(const GeneralData& stats, std::string_view lev
     auto jsonStr = matjson::Value(stats).dump(indentation);
     GEODE_UNWRAP(file::writeString(levelSaveFilePath, jsonStr));
 
+    GJGameLevel* levelToSync = nullptr;
+    if (currentLevel) {
+        auto currentLevelKey = getLevelKey(currentLevel);
+        if (currentLevelKey.isOk() && currentLevelKey.unwrap() == levelKey)
+            levelToSync = currentLevel;
+    }
+
+    auto dtLayer = DTLayer::get();
+    if (!levelToSync && dtLayer && dtLayer->m_Level) {
+        auto displayedLevelKey = getLevelKey(dtLayer->m_Level);
+        if (displayedLevelKey.isOk() && displayedLevelKey.unwrap() == levelKey)
+            levelToSync = dtLayer->m_Level;
+    }
+
+    if (levelToSync) {
+        auto syncResult = updateRobtopDeathTracker(levelToSync, stats);
+        if (syncResult.isErr())
+            log::error("Failed to sync RobTop death data for {}: {}", levelKey, syncResult.unwrapErr());
+    }
+
+    return Ok();
+}
+
+Result<> StatsManager::updateRobtopDeathTracker(GJGameLevel* level, const GeneralData& stats) {
+    if (!level)
+        return Err("Cannot update RobTop death data without a level");
+
+    constexpr auto addCount = [](std::map<int, int>& target, int percent, uint64_t count) {
+        auto& stored = target[percent];
+        auto available = static_cast<uint64_t>(std::numeric_limits<int>::max() - stored);
+        stored += static_cast<int>(std::min(available, count));
+    };
+
+    std::map<int, int> deathsPerPercent;
+    for (const auto& [run, death] : stats.m_deaths.filterCheatedRuns().m_records) {
+        auto percent = static_cast<int64_t>(std::floor(
+            static_cast<double>(run.first) / ComplexPercent::unitsPerPercent
+        ));
+        if (percent < std::numeric_limits<int>::min() || percent > std::numeric_limits<int>::max())
+            continue;
+
+        addCount(deathsPerPercent, static_cast<int>(percent), death.m_deaths);
+    }
+
+    std::map<std::pair<int, int>, int> startPosDeaths;
+    for (const auto& [run, death] : stats.m_runs.filterCheatedRuns().m_records) {
+        if (!run.second.has_value())
+            continue;
+
+        auto start = static_cast<int64_t>(std::floor(
+            static_cast<double>(run.second.value()) / ComplexPercent::unitsPerPercent
+        ));
+        auto end = static_cast<int64_t>(std::floor(
+            static_cast<double>(run.first) / ComplexPercent::unitsPerPercent
+        ));
+        if (start < std::numeric_limits<int>::min() || start > std::numeric_limits<int>::max() || end < std::numeric_limits<int>::min() || end > std::numeric_limits<int>::max())
+            continue;
+
+        auto key = std::make_pair(static_cast<int>(start), static_cast<int>(end));
+        auto& stored = startPosDeaths[key];
+        auto available = static_cast<uint64_t>(std::numeric_limits<int>::max() - stored);
+        stored += static_cast<int>(std::min(available, death.m_deaths));
+    }
+
+    auto parseNativeDeaths = [](std::string const& data, bool startPos) {
+        std::map<std::pair<int, int>, int> parsed;
+        auto values = utils::string::split(data, ",");
+        auto valuesPerDeath = startPos ? 3 : 2;
+        if (values.size() % valuesPerDeath != 0)
+            return parsed;
+
+        for (size_t i = 0; i < values.size(); i += valuesPerDeath) {
+            auto start = 0;
+            if (startPos) {
+                auto startResult = geode::utils::numFromString<int>(values[i]);
+                if (startResult.isErr())
+                    return std::map<std::pair<int, int>, int>{};
+                start = startResult.unwrap();
+            }
+
+            auto endResult = geode::utils::numFromString<int>(values[i + (startPos ? 1 : 0)]);
+            auto countResult = geode::utils::numFromString<int>(values[i + (startPos ? 2 : 1)]);
+            if (endResult.isErr() || countResult.isErr())
+                return std::map<std::pair<int, int>, int>{};
+            if (countResult.unwrap() <= 0)
+                continue;
+
+            parsed[{start, endResult.unwrap()}] = countResult.unwrap();
+        }
+
+        return parsed;
+    };
+
+    for (const auto& [run, count] : parseNativeDeaths(level->m_deathsPerPercent, false))
+        deathsPerPercent[run.second] = std::max(deathsPerPercent[run.second], count);
+    for (const auto& [run, count] : parseNativeDeaths(level->m_startPosDeathCounts, true))
+        startPosDeaths[run] = std::max(startPosDeaths[run], count);
+
+    auto encodeDeaths = [&]() {
+        std::string encoded;
+        for (const auto& [percent, count] : deathsPerPercent) {
+            if (!encoded.empty())
+                encoded += ',';
+            encoded += fmt::format("{},{}", percent, count);
+        }
+        return encoded;
+    }();
+    auto encodeStartPosDeaths = [&]() {
+        std::string encoded;
+        for (const auto& [run, count] : startPosDeaths) {
+            if (!encoded.empty())
+                encoded += ',';
+            encoded += fmt::format("{},{},{}", run.first, run.second, count);
+        }
+        return encoded;
+    }();
+
+    bool changed = level->m_deathsPerPercent != encodeDeaths || level->m_startPosDeathCounts != encodeStartPosDeaths;
+    level->m_deathsPerPercent = std::move(encodeDeaths);
+    level->m_startPosDeathCounts = std::move(encodeStartPosDeaths);
+
+    double ownBest = 0;
+    for (const auto percent : stats.m_newBests)
+        ownBest = std::max(ownBest, percent);
+    for (const auto& [run, death] : stats.m_deaths.filterCheatedRuns().m_records)
+        ownBest = std::max(ownBest, death.m_runEndPercent.asPercent());
+
+    auto robtopBest = static_cast<int>(std::clamp(std::floor(ownBest), 0.0, 100.0));
+    if (level->m_newNormalPercent2.value() < robtopBest) {
+        level->m_newNormalPercent2 = robtopBest;
+        changed = true;
+    }
+
+    constexpr uint64_t nanosecondsPerSecond = 1000000000ULL;
+    uint64_t totalPlaytime = 0;
+    auto addPlaytime = [&totalPlaytime](uint64_t value) {
+        totalPlaytime += std::min(value, std::numeric_limits<uint64_t>::max() - totalPlaytime);
+    };
+    addPlaytime(stats.m_playtimeGeneral.m_playtimeF0);
+    addPlaytime(stats.m_playtimeGeneral.m_playtimeRuns);
+    addPlaytime(stats.m_playtimePaused.m_playtimeF0);
+    addPlaytime(stats.m_playtimePaused.m_playtimeRuns);
+    addPlaytime(stats.m_playtimeDead.m_playtimeF0);
+    addPlaytime(stats.m_playtimeDead.m_playtimeRuns);
+    auto robtopPlaytime = static_cast<int>(std::min<uint64_t>(
+        totalPlaytime / nanosecondsPerSecond,
+        static_cast<uint64_t>(std::numeric_limits<int>::max())
+    ));
+    if (level->m_totalPlayTime < robtopPlaytime) {
+        level->m_totalPlayTime = robtopPlaytime;
+        changed = true;
+    }
+
+    if (level->m_deathTrackerFormatVersion <= 0) {
+        level->m_deathTrackerFormatVersion = 1;
+        changed = true;
+    }
+
+    if (changed)
+        GameLevelManager::sharedState()->saveLevel(level);
+
     return Ok();
 }
 
@@ -561,6 +722,12 @@ void StatsManager::setCurrentLevel(GJGameLevel* const& level) {
         currentFrom0 = from0Res.unwrap();
 
     currentMetadata = metadataRes.unwrap();
+
+    if (currentFrom0.has_value()) {
+        auto syncResult = updateRobtopDeathTracker(level, currentFrom0.value());
+        if (syncResult.isErr())
+            log::error("Failed to sync RobTop death data when loading level: {}", syncResult.unwrapErr());
+    }
 }
 
 void StatsManager::logDeath(double percent, bool instantSave) {

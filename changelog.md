@@ -7,8 +7,10 @@
 - made the attempt of level exit track
 - fixed a crash in profile page
 - replaced badgify support with badgified support
-- added automatic conversion of robtop death tracker data to the mods save
+- added automatic conversion of robtop death tracker data to the mods save and the other way around
 - made deaths save on completion
+- added a way for getting between the rob and abb2k death trackers
+- made popup slightly longer
 - small fixes
 
 ## v3.1.4
