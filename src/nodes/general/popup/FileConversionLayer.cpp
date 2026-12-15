@@ -16,6 +16,7 @@ FileConversionLayer* FileConversionLayer::create(bool exitIfNone) {
 }
 
 bool FileConversionLayer::init(bool exitIfNone) {
+    // @geode-ignore(unknown-resource)
     if (!Popup::init(250.f, 150.f, "geode.loader/GE_square01.png"))
         return false;
 

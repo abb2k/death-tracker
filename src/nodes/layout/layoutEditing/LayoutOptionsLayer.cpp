@@ -28,6 +28,7 @@ bool LayoutOptionsLayer::init(CCSize size) {
 
     this->setContentSize(m_size);
 
+    // @geode-ignore(unknown-resource)
     auto bg = CCScale9Sprite::create("geode.loader/GE_square01.png");
     bg->setContentSize(m_size);
     bg->setPosition(m_size / 2);

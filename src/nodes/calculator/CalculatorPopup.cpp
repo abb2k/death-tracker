@@ -18,6 +18,7 @@ CalculatorPopup* CalculatorPopup::create() {
 }
 
 bool CalculatorPopup::init() {
+    // @geode-ignore(unknown-resource)
     if (!Popup::init(200, 250, "geode.loader/GE_square01.png"))
         return false;
     setTitle("Calculator");

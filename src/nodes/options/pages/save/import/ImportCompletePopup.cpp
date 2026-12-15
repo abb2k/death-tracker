@@ -21,6 +21,7 @@ ImportCompletePopup* ImportCompletePopup::create(LevelData data, std::vector<Ses
 }
 
 bool ImportCompletePopup::init(LevelData data, std::vector<Session> sessions) {
+    // @geode-ignore(unknown-resource)
     if (!Popup::init(250, 250, "geode.loader/GE_square01.png"))
         return false;
     setTitle("Import Complete");

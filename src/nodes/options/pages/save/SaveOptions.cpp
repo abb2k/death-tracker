@@ -134,6 +134,7 @@ bool SaveOptions::setup() {
     this->addChild(exportBtnLabel);
 
     auto importBtnSpr = CCSprite::createWithSpriteFrameName("GJ_plainBtn_001.png");
+    // @geode-ignore(unknown-resource)
     auto importBtnSpr1 = CCSprite::createWithSpriteFrameName("geode.loader/install.png");
     importBtnSpr1->setPosition(importBtnSpr->getContentSize() / 2);
     importBtnSpr1->setScale(1.2f);

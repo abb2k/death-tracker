@@ -15,6 +15,7 @@ private:
     //gets new bests from level
     static Result<std::tuple<NewBests, int>> calcNewBests(GJGameLevel* const& level);
     static std::array<std::string, 62> m_AllFontsMap;
+    static Result<> syncRobtopSessionTracker(GJGameLevel* level, Session& session, const std::string& levelKey);
 
     static void createFilesIfNeeded(std::string_view levelKey);
 

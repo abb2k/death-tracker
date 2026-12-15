@@ -293,6 +293,7 @@ void DTColorPickerPopup::createGradientPage(bool isRGBA, GradientData const& dat
     colorDiffAMenu->addChild(m_gradientNewColorASpr);
 
     auto resetBtnASpr = ButtonSprite::create(
+        // @geode-ignore(unknown-resource)
         CCSprite::createWithSpriteFrameName("geode.loader/reset-gold.png"), 32, true, 0.f,
         "GJ_button_01.png", 1.25f
     );
@@ -335,6 +336,7 @@ void DTColorPickerPopup::createGradientPage(bool isRGBA, GradientData const& dat
     colorDiffBMenu->addChild(m_gradientNewColorBSpr);
 
     auto resetBtnBSpr = ButtonSprite::create(
+        // @geode-ignore(unknown-resource)
         CCSprite::createWithSpriteFrameName("geode.loader/reset-gold.png"), 0x20, true, 0.f,
         "GJ_button_01.png", 1.25f
     );

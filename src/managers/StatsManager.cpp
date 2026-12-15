@@ -316,8 +316,174 @@ Result<> StatsManager::setSession(Session& stats, const std::string& levelKey, l
 
     stats.m_ownerLevelKey = levelKey;
 
+    if (currentLevel && currentSession.has_value() && currentSession->m_sessionStartDate == sessionTime) {
+        auto currentLevelKey = getLevelKey(currentLevel);
+        if (currentLevelKey.isErr())
+            return Err("Failed to sync RobTop session data: {}", currentLevelKey.unwrapErr());
+        if (currentLevelKey.unwrap() == levelKey)
+            GEODE_UNWRAP(syncRobtopSessionTracker(currentLevel, stats, levelKey));
+    }
+
     auto jsonStr = matjson::Value(stats).dump(indentation);
     GEODE_UNWRAP(file::writeString(levelSaveFilePath, jsonStr));
+
+    return Ok();
+}
+
+Result<> StatsManager::syncRobtopSessionTracker(GJGameLevel* level, Session& session, const std::string& levelKey) {
+    if (!level)
+        return Err("Cannot sync RobTop session data without a level");
+
+    auto generalResult = getGeneral(levelKey);
+    if (generalResult.isOk()) {
+        auto general = std::move(generalResult).unwrap();
+        auto mergeByMaximum = [](ComplexDeathMap& target, const ComplexDeathMap& source) {
+            for (const auto& [key, incoming] : source.m_records) {
+                auto [it, inserted] = target.m_records.try_emplace(key, incoming);
+                if (inserted || incoming.m_deaths <= it->second.m_deaths) continue;
+
+                it->second.m_deaths = incoming.m_deaths;
+                it->second.m_occurrences = incoming.m_occurrences;
+            }
+        };
+
+        mergeByMaximum(session.m_data.m_deaths, general.m_deaths.filterOccurrences(session.m_timeRanges));
+        mergeByMaximum(session.m_data.m_runs, general.m_runs.filterOccurrences(session.m_timeRanges));
+    }
+    else if (generalResult.unwrapErr().m_code != 1) {
+        return Err("Failed to load general data for RobTop session sync: {}", generalResult.unwrapErr().m_error);
+    }
+
+    std::map<int, uint64_t> sessionDeaths;
+    if (!level->m_currentSessionAttempts.empty()) {
+        for (const auto& item : utils::string::split(level->m_currentSessionAttempts, ",")) {
+            auto separator = item.find('x');
+            if (separator != std::string::npos && item.find('x', separator + 1) != std::string::npos)
+                return Err("Invalid RobTop current-session death data");
+
+            auto percentResult = geode::utils::numFromString<int>(item.substr(0, separator));
+            auto countResult = separator == std::string::npos ? Ok(1) : geode::utils::numFromString<int>(item.substr(separator + 1));
+            if (percentResult.isErr() || countResult.isErr() || percentResult.unwrap() < 0 || percentResult.unwrap() > 100 || countResult.unwrap() <= 0) {
+                return Err("Invalid RobTop current-session death data");
+            }
+
+            auto& count = sessionDeaths[percentResult.unwrap()];
+            auto incoming = static_cast<uint64_t>(countResult.unwrap());
+            count += std::min(incoming, std::numeric_limits<uint64_t>::max() - count);
+        }
+    }
+
+    std::map<std::pair<int, int>, uint64_t> sessionRuns;
+    if (!level->m_startPosAttemptHistory.empty()) {
+        auto values = utils::string::split(level->m_startPosAttemptHistory, ",");
+        if (values.size() % 2 != 0)
+            return Err("Invalid RobTop current-session run data");
+
+        for (size_t i = 0; i < values.size(); i += 2) {
+            auto startResult = geode::utils::numFromString<int>(values[i]);
+            auto endResult = geode::utils::numFromString<int>(values[i + 1]);
+            if (startResult.isErr() || endResult.isErr() || startResult.unwrap() < 0 || startResult.unwrap() > 99 || endResult.unwrap() < 0 || endResult.unwrap() > 99) {
+                return Err("Invalid RobTop current-session run data");
+            }
+
+            auto& count = sessionRuns[{startResult.unwrap(), endResult.unwrap()}];
+            if (count < std::numeric_limits<uint64_t>::max())
+                count++;
+        }
+    }
+
+    auto mergeSessionCount = [](ComplexDeathMap& target, int endPercent, std::optional<int> startPercent, uint64_t count) -> Result<> {
+        auto end = ComplexPercent::fromPercent(endPercent);
+        if (end.isErr())
+            return Err("Invalid RobTop session death percentage: {}", end.unwrapErr());
+
+        std::optional<ComplexPercent> start;
+        if (startPercent.has_value()) {
+            auto parsedStart = ComplexPercent::fromPercent(startPercent.value());
+            if (parsedStart.isErr())
+                return Err("Invalid RobTop session start percentage: {}", parsedStart.unwrapErr());
+            start = parsedStart.unwrap();
+        }
+
+        auto key = ComplexDeathMap::Run{
+            end.unwrap().m_units,
+            start.has_value() ? std::optional<ComplexPercent::Units>(start->m_units) : std::nullopt
+        };
+        auto [it, inserted] = target.m_records.try_emplace(key, ComplexDeath{
+            .m_runStartPercent = start,
+            .m_runEndPercent = end.unwrap(),
+            .m_deaths = count
+        });
+        if (!inserted)
+            it->second.m_deaths = std::max(it->second.m_deaths, count);
+        return Ok();
+    };
+
+    for (const auto& [percent, count] : sessionDeaths)
+        GEODE_UNWRAP(mergeSessionCount(session.m_data.m_deaths, percent, std::nullopt, count));
+    for (const auto& [run, count] : sessionRuns)
+        GEODE_UNWRAP(mergeSessionCount(session.m_data.m_runs, run.second, run.first, count));
+
+    std::map<int, uint64_t> deathsToSync;
+    for (const auto& [key, death] : session.m_data.m_deaths.filterCheatedRuns().m_records) {
+        auto percent = static_cast<int64_t>(std::floor(
+            static_cast<double>(key.first) / ComplexPercent::unitsPerPercent
+        ));
+        if (percent < 0 || percent > 100)
+            continue;
+        deathsToSync[static_cast<int>(percent)] = std::max(deathsToSync[static_cast<int>(percent)], death.m_deaths);
+    }
+    for (const auto& [percent, count] : sessionDeaths)
+        deathsToSync[percent] = std::max(deathsToSync[percent], count);
+
+    std::map<std::pair<int, int>, uint64_t> runsToSync;
+    for (const auto& [key, death] : session.m_data.m_runs.filterCheatedRuns().m_records) {
+        if (!key.second.has_value())
+            continue;
+        auto start = static_cast<int64_t>(std::floor(
+            static_cast<double>(key.second.value()) / ComplexPercent::unitsPerPercent
+        ));
+        auto end = static_cast<int64_t>(std::floor(
+            static_cast<double>(key.first) / ComplexPercent::unitsPerPercent
+        ));
+        if (start < 0 || start > 99 || end < 0 || end > 99)
+            continue;
+        auto run = std::make_pair(static_cast<int>(start), static_cast<int>(end));
+        runsToSync[run] = std::max(runsToSync[run], death.m_deaths);
+    }
+    for (const auto& [run, count] : sessionRuns)
+        runsToSync[run] = std::max(runsToSync[run], count);
+
+    auto encodedDeaths = level->m_currentSessionAttempts;
+    for (const auto& [percent, count] : deathsToSync) {
+        auto existingCount = sessionDeaths[percent];
+        for (auto i = existingCount; i < count; ++i)
+            level->dtAppendOrder(encodedDeaths, percent, true);
+    }
+
+    auto encodedRuns = level->m_startPosAttemptHistory;
+    for (const auto& [run, count] : runsToSync) {
+        auto existingCount = sessionRuns[run];
+        for (auto i = existingCount; i < count; ++i) {
+            level->dtAppendOrder(encodedRuns, run.first, false);
+            level->dtAppendOrder(encodedRuns, run.second, false);
+        }
+    }
+
+    bool changed = level->m_currentSessionAttempts != encodedDeaths
+        || level->m_startPosAttemptHistory != encodedRuns;
+    level->m_currentSessionAttempts = std::move(encodedDeaths);
+    level->m_startPosAttemptHistory = std::move(encodedRuns);
+
+    session.m_dataIsOverride = true;
+
+    if (level->m_deathTrackerFormatVersion <= 0) {
+        level->m_deathTrackerFormatVersion = 1;
+        changed = true;
+    }
+
+    if (changed)
+        GameLevelManager::sharedState()->saveLevel(level);
 
     return Ok();
 }
@@ -500,6 +666,22 @@ Result<> StatsManager::updateRobtopDeathTracker(GJGameLevel* level, const Genera
 
     if (changed)
         GameLevelManager::sharedState()->saveLevel(level);
+
+    if (level == currentLevel && currentSession.has_value() && currentSession->m_sessionStartDate > 0) {
+        auto levelKey = getLevelKey(level);
+        if (levelKey.isErr())
+            return Err("Failed to sync active RobTop session data: {}", levelKey.unwrapErr());
+        if (currentSession->m_ownerLevelKey == levelKey.unwrap()) {
+            auto sessionSyncResult = setSession(
+                currentSession.value(),
+                level,
+                currentSession->m_sessionStartDate,
+                false
+            );
+            if (sessionSyncResult.isErr())
+                return Err("Failed to sync active RobTop session data: {}", sessionSyncResult.unwrapErr());
+        }
+    }
 
     return Ok();
 }
@@ -1037,6 +1219,14 @@ Session* StatsManager::getCurrentSession() {
     }
 
     StatsManager::currentSession = session;
+    auto syncResult = setSession(
+        StatsManager::currentSession.value(),
+        currentLevel,
+        StatsManager::currentSession->m_sessionStartDate,
+        false
+    );
+    if (syncResult.isErr())
+        log::error("Failed to sync RobTop session data when creating session: {}", syncResult.unwrapErr());
 
     auto meta = getMetadata(currentLevel).unwrapOrDefault();
 

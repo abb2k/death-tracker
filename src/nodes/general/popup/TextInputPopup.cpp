@@ -13,6 +13,7 @@ TextInputPopup* TextInputPopup::create(std::string_view title, std::string_view 
 }
 
 bool TextInputPopup::init(std::string_view title, std::string_view placeholder, std::string_view bottomBtnText, std::string_view presetValue, Function<void(const std::string&)> callback) {
+    // @geode-ignore(unknown-resource)
     if (!Popup::init(240, 110, "geode.loader/GE_square01.png"))
         return false;
     setTitle(std::string(title));
