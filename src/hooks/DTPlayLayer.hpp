@@ -109,7 +109,6 @@ private:
     void discardPlaytime();
     void startupPlaytime();
     void savePlaytime();
-    void syncRobtopDeathTracker();
 
     float getActualProgress();
     void saveRun();

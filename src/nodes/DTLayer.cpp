@@ -4660,28 +4660,7 @@ void DTLayer::CleanGetStats() {
         }
     }
 
-    if (m_Level && m_MyLevelStats.isOk() && m_MyLevelStats.unwrap().m_from0.isOk()) {
-        auto syncResult = StatsManager::updateRobtopDeathTracker(
-            m_Level,
-            m_MyLevelStats.unwrap().m_from0.unwrap()
-        );
-        if (syncResult.isErr()) {
-            Notification::create(
-                fmt::format("Failed to update RobTop death data! {}", syncResult.unwrapErr()),
-                NotificationIcon::Error
-            )->show();
-        }
-    }
-
     StatsManager::setCurrentLevel(m_Level);
-
-    auto sessionSyncResult = StatsManager::syncRobtopSessionHistory(m_Level);
-    if (sessionSyncResult.isErr()) {
-        Notification::create(
-            fmt::format("Failed to sync RobTop session history! {}", sessionSyncResult.unwrapErr()),
-            NotificationIcon::Error
-        )->show();
-    }
 
     DTLayer::UpdateSharedStats();
 }

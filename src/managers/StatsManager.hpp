@@ -21,6 +21,7 @@ private:
         const std::string& levelKey,
         bool syncActiveSession = true
     );
+    static Result<> updateRobtopDeathTracker(GJGameLevel* level, const GeneralData& stats);
 
     static void createFilesIfNeeded(std::string_view levelKey);
 
@@ -67,8 +68,6 @@ public:
     static Result<> setSession(Session& stats, const std::string& levelKey, long long sessionTime, bool updateLastPlayed);
     static Result<> setGeneral(const GeneralData& stats, GJGameLevel* const level);
     static Result<> setGeneral(const GeneralData& stats, std::string_view levelKey);
-    static Result<> updateRobtopDeathTracker(GJGameLevel* level, const GeneralData& stats);
-    static Result<> syncRobtopSessionHistory(GJGameLevel* level);
     // add a backup into the levels backups folder
     // sessionsToSave: how many sessions to save into the backup, -1 for all, nullopt for none
     static void addBackup(const std::string& levelKey, bool saveLevelStats, std::optional<int> sessionsToSave, bool showNotifications = false);

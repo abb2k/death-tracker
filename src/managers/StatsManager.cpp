@@ -721,36 +721,6 @@ Result<> StatsManager::syncRobtopSessionTracker(
     return Ok();
 }
 
-Result<> StatsManager::syncRobtopSessionHistory(GJGameLevel* level) {
-    if (!level)
-        return Err("Cannot sync RobTop session history without a level");
-
-    auto levelKeyResult = getLevelKey(level);
-    if (levelKeyResult.isErr())
-        return Err("Failed to get level key for RobTop session sync: {}", levelKeyResult.unwrapErr());
-    auto levelKey = levelKeyResult.unwrap();
-
-    auto sessionTimes = getAllSessionTimesForLevel(levelKey);
-    if (sessionTimes.empty())
-        return Ok();
-
-    if (level->m_sessionStartUnix > 0) {
-        auto activeSessionTime = static_cast<long long>(level->m_sessionStartUnix);
-        if (sessionTimes.contains(activeSessionTime)) {
-            auto activeSessionResult = getSession(levelKey, activeSessionTime);
-            if (activeSessionResult.isErr())
-                return Err("Failed to load active mod session for RobTop sync: {}", activeSessionResult.unwrapErr().m_error);
-            auto activeSession = std::move(activeSessionResult).unwrap();
-            GEODE_UNWRAP(syncRobtopSessionTracker(level, activeSession, levelKey));
-            GEODE_UNWRAP(setSession(activeSession, level, activeSessionTime, false));
-            return Ok();
-        }
-    }
-
-    Session unusedSession{};
-    return syncRobtopSessionTracker(level, unusedSession, levelKey, false);
-}
-
 Result<> StatsManager::setGeneral(const GeneralData& stats, GJGameLevel* const level) {
     GEODE_UNWRAP_INTO(auto levelKey, StatsManager::getLevelKey(level));
     GEODE_UNWRAP(setGeneral(stats, levelKey));
@@ -1168,11 +1138,6 @@ void StatsManager::setCurrentLevel(GJGameLevel* const& level) {
 
     currentMetadata = metadataRes.unwrap();
 
-    if (currentFrom0.has_value()) {
-        auto syncResult = updateRobtopDeathTracker(level, currentFrom0.value());
-        if (syncResult.isErr())
-            log::error("Failed to sync RobTop death data when loading level: {}", syncResult.unwrapErr());
-    }
 }
 
 void StatsManager::logDeath(double percent, bool instantSave) {

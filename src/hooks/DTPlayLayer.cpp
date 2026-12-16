@@ -318,40 +318,6 @@ void DTPlayLayer::saveRun() {
         refreshOverlayLabels();
     }
 
-    syncRobtopDeathTracker();
-}
-
-void DTPlayLayer::syncRobtopDeathTracker() {
-    GeneralData data = StatsManager::currentFrom0.value_or(GeneralData{});
-
-    for (size_t i = 0; i < m_fields->m_fzeroToSave.size(); ++i) {
-        ComplexDeathOccurrence occurrence;
-        if (i < m_fields->m_fzeroEndTimestamps.size())
-            occurrence.m_runEndTimestamp = m_fields->m_fzeroEndTimestamps[i];
-
-        auto result = data.m_deaths.recordDeath(
-            m_fields->m_fzeroToSave[i],
-            std::nullopt,
-            occurrence
-        );
-        if (result.isErr())
-            log::error("Failed to include pending death in RobTop sync: {}", result.unwrapErr());
-    }
-
-    for (const auto& run : m_fields->m_runsToSave) {
-        ComplexDeathOccurrence occurrence;
-        occurrence.m_runStartTimestamp = run.m_startTimestamp;
-        occurrence.m_runEndTimestamp = run.m_endTimestamp;
-        occurrence.m_cheated = run.m_cheated;
-
-        auto result = data.m_runs.recordDeath(run.m_end, run.m_start, occurrence);
-        if (result.isErr())
-            log::error("Failed to include pending run in RobTop sync: {}", result.unwrapErr());
-    }
-
-    auto result = StatsManager::updateRobtopDeathTracker(m_level, data);
-    if (result.isErr())
-        log::error("Failed to update RobTop death data during play: {}", result.unwrapErr());
 }
 
 void DTPlayLayer::levelComplete() {
