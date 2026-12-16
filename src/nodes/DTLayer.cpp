@@ -4675,6 +4675,14 @@ void DTLayer::CleanGetStats() {
 
     StatsManager::setCurrentLevel(m_Level);
 
+    auto sessionSyncResult = StatsManager::syncRobtopSessionHistory(m_Level);
+    if (sessionSyncResult.isErr()) {
+        Notification::create(
+            fmt::format("Failed to sync RobTop session history! {}", sessionSyncResult.unwrapErr()),
+            NotificationIcon::Error
+        )->show();
+    }
+
     DTLayer::UpdateSharedStats();
 }
 
