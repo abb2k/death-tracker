@@ -6,22 +6,37 @@ using namespace geode::prelude;
 
 class StatsManager {
 private:
+    class SaveQueue;
+    static SaveQueue m_saveQueue;
+
     static std::set<std::string> m_playedLevels;
     
     static bool m_scheduleCreateNewSession;
 
-    // internal functions
+    struct SessionSyncData {
+        std::optional<GeneralData> m_general;
+        std::vector<std::pair<long long, Session>> m_sessions;
+        std::string m_error;
+    };
+    struct RobtopGeneralSyncData {
+        std::map<int, int> m_deathsPerPercent;
+        std::map<std::pair<int, int>, int> m_startPosDeaths;
+        int m_bestPercent = 0;
+        int m_playtimeSeconds = 0;
+    };
 
     //gets new bests from level
     static Result<std::tuple<NewBests, int>> calcNewBests(GJGameLevel* const& level);
+    static Result<> setSessionInternal(Session& stats, const std::string& levelKey, long long sessionTime, bool updateLastPlayed, bool syncRobtop);
+    static RobtopGeneralSyncData prepareRobtopDeathTrackerData(const GeneralData& stats);
+    static void mergeDeathMapsByMaximum(ComplexDeathMap& target, const ComplexDeathMap& source);
     static std::array<std::string, 62> m_AllFontsMap;
     static Result<> syncRobtopSessionTracker(
         GJGameLevel* level,
         Session& session,
-        const std::string& levelKey,
-        bool syncActiveSession = true
+        const SessionSyncData& syncData
     );
-    static Result<> updateRobtopDeathTracker(GJGameLevel* level, const GeneralData& stats);
+    static Result<> updateRobtopDeathTracker(GJGameLevel* level, const RobtopGeneralSyncData& stats);
 
     static void createFilesIfNeeded(std::string_view levelKey);
 
@@ -30,10 +45,29 @@ private:
     static constexpr std::string_view SESSIONS_DIR_NAME = "sessions";
     static constexpr std::string_view BACKUPS_DIR_NAME = "backups";
 
-    static arc::TaskHandle<void> backupHandler;
-
 public:
     StatsManager() = delete;
+
+    class SaveProcessStartedEvent final : public GlobalEvent<SaveProcessStartedEvent, bool(uint64_t processID), void(), uint64_t> {
+    public:
+        using GlobalEvent::GlobalEvent;
+    };
+
+    // Progress is aggregated across all queued and active save processes.
+    class SaveProcessProgressEvent final : public GlobalEvent<SaveProcessProgressEvent, bool(uint64_t processID, float progress, const std::string& state), void(float progress, const std::string& state), uint64_t> {
+    public:
+        using GlobalEvent::GlobalEvent;
+    };
+
+    class SaveProcessCompletedEvent final : public GlobalEvent<SaveProcessCompletedEvent, bool(uint64_t processID, const std::string& error), void(const std::string& error), uint64_t> {
+    public:
+        using GlobalEvent::GlobalEvent;
+    };
+
+    class SaveProcessCancelledEvent final : public GlobalEvent<SaveProcessCancelledEvent, bool(uint64_t processID), void(), uint64_t> {
+    public:
+        using GlobalEvent::GlobalEvent;
+    };
 
     static asp::fs::Path getSavesFolderPath();
 
@@ -42,7 +76,10 @@ public:
     static std::optional<LevelMetadata> currentMetadata;
     static std::optional<Session> currentSession;
 
-    static bool isGameClosing;
+    static std::atomic_bool isGameClosing;
+
+    static bool cancelSaveProcess(uint64_t processID);
+    static Result<> flushPendingSaves();
 
     static void createFile(const asp::fs::Path& path, std::optional<matjson::Value> jsonToFill);
 
@@ -70,7 +107,13 @@ public:
     static Result<> setGeneral(const GeneralData& stats, std::string_view levelKey);
     // add a backup into the levels backups folder
     // sessionsToSave: how many sessions to save into the backup, -1 for all, nullopt for none
-    static void addBackup(const std::string& levelKey, bool saveLevelStats, std::optional<int> sessionsToSave, bool showNotifications = false);
+    static uint64_t addBackup(
+        const std::string& levelKey,
+        bool saveLevelStats,
+        std::optional<int> sessionsToSave,
+        bool showNotifications = false,
+        Function<void()> onComplete = {}
+    );
 
     static Result<std::set<long long>> getAllSessionTimesForLevel(GJGameLevel* const level);
     static std::set<long long> getAllSessionTimesForLevel(const std::string& levelKey);

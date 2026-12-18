@@ -267,9 +267,12 @@ void SaveOptions::onBackup(CCObject*) {
 
     auto popup = CreateBackupPopup::create();
     popup->setCallback([this](bool general, std::optional<int> sessions) {
-        StatsManager::addBackup(DTLayer::get()->m_MyLevelStats.unwrap().m_levelKey, general, sessions, true);
-        
-        updateBackupsList();
+        auto levelKey = DTLayer::get()->m_MyLevelStats.unwrap().m_levelKey;
+        auto weakSelf = WeakRef(this);
+        StatsManager::addBackup(levelKey, general, sessions, true, [weakSelf]() mutable {
+            if (auto self = weakSelf.lock())
+                self->updateBackupsList();
+        });
     });
 
     popup->show();

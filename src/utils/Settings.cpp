@@ -29,10 +29,6 @@ bool Settings::getCompleteMenuEnabled() {
     return Mod::get()->getSettingValue<bool>("complete-menu");
 }
 
-bool Settings::getQuickSaveEnabled() {
-    return Mod::get()->getSettingValue<bool>("quick-save");
-}
-
 float Settings::getGraphPointSize() {
     return static_cast<float>(Mod::get()->getSettingValue<double>("graph-point-size"));
 }
@@ -95,4 +91,8 @@ bool Settings::getPreloadLinked() {
 
 bool Settings::getRobButtons() {
     return Mod::get()->getSettingValue<bool>("rob-buttons");
+}
+
+bool Settings::getSaveBarVisibility() {
+    return Mod::get()->getSettingValue<bool>("save-bar-visibility");
 }

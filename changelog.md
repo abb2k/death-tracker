@@ -11,6 +11,10 @@
 - made deaths save on completion
 - added a way for getting between the rob and abb2k death trackers
 - made popup slightly longer
+- made saving multi threaded keeping lag spikes from happening
+- added a saving and syncing loading cool bar
+- removed quick save
+- fixed bug where you get falsely flagged as speedhacking when pausing and un-pausing quickly
 - small fixes
 
 ## v3.1.4

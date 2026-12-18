@@ -6,7 +6,6 @@ public:
     static bool isCompletedLevelTrackingDisabled();
     static bool getPauseMenuEnabled();
     static bool getCompleteMenuEnabled();
-    static bool getQuickSaveEnabled();
     static float getGraphPointSize();
     static asp::fs::Path getSavePath();
     static std::optional<int> getMaxBackupAmount();
@@ -22,4 +21,5 @@ public:
     static int getDecimalPrecision();
     static bool getPreloadLinked();
     static bool getRobButtons();
+    static bool getSaveBarVisibility();
 };

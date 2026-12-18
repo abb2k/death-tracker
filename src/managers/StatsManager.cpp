@@ -17,11 +17,393 @@ std::optional<GeneralData> StatsManager::currentFrom0{};
 std::optional<LevelMetadata> StatsManager::currentMetadata{};
 std::optional<Session> StatsManager::currentSession{};
 
-arc::TaskHandle<void> StatsManager::backupHandler{};
-bool StatsManager::isGameClosing = false;
+std::atomic_bool StatsManager::isGameClosing = false;
+
+class StatsManager::SaveQueue {
+    friend class StatsManager;
+
+    struct SaveJob {
+        uint64_t m_id;
+        bool m_cancellable;
+        arc::CancellationToken m_cancellation;
+        Function<Result<>(Function<void(float, std::string)>, arc::CancellationToken&)> m_work;
+        Function<void()> m_afterSuccess;
+        Function<void(const std::string&)> m_afterFailure;
+        std::string m_cacheKey;
+        std::variant<std::monostate, std::shared_ptr<LevelMetadata>, std::shared_ptr<Session>, std::shared_ptr<GeneralData>> m_pendingData;
+        std::string m_name;
+        float m_progress = 0.0f;
+        bool m_finalizing = false;
+    };
+
+    using PendingSaveData = decltype(SaveJob::m_pendingData);
+
+    struct PendingSaveEntry {
+        uint64_t m_processID;
+        PendingSaveData m_data;
+    };
+
+    std::mutex m_mutex;
+    std::condition_variable m_condition;
+    std::deque<std::shared_ptr<SaveJob>> m_queue;
+    std::unordered_map<std::string, PendingSaveEntry> m_pendingData;
+    uint64_t m_nextProcessID = 1;
+    uint64_t m_queueGeneration = 0;
+    uint64_t m_totalProcesses = 0;
+    uint64_t m_completedProcesses = 0;
+    bool m_workerRunning = false;
+    bool m_flushing = false;
+    std::string m_queueError;
+    std::deque<Function<void()>> m_mainThreadActions;
+    std::unordered_map<std::thread::id, size_t> m_continuationDepths;
+
+    float aggProgress() const {
+        if (m_totalProcesses == 0)
+            return 0.0f;
+
+        double progress = static_cast<double>(m_completedProcesses);
+        for (const auto& job : m_queue)
+            progress += std::clamp(static_cast<double>(job->m_progress), 0.0, 1.0);
+        return static_cast<float>(std::clamp(progress / static_cast<double>(m_totalProcesses), 0.0, 1.0));
+    }
+
+    template <typename T>
+    std::optional<T> getPendingSaveData(const std::string& path) {
+        std::lock_guard lock(m_mutex);
+        auto it = m_pendingData.find(path);
+        if (it == m_pendingData.end())
+            return std::nullopt;
+        auto data = std::get_if<std::shared_ptr<T>>(&it->second.m_data);
+        if (!data || !*data)
+            return std::nullopt;
+        return **data;
+    }
+
+    void doMainThreadActions() {
+        while (true) {
+            Function<void()> action;
+            {
+                std::lock_guard lock(m_mutex);
+                if (m_mainThreadActions.empty())
+                    return;
+                action = std::move(m_mainThreadActions.front());
+                m_mainThreadActions.pop_front();
+            }
+            auto threadID = std::this_thread::get_id();
+            {
+                std::lock_guard lock(m_mutex);
+                m_continuationDepths[threadID]++;
+            }
+            auto continuationScope = arc::scopeDtor([this, threadID] {
+                std::lock_guard lock(m_mutex);
+                auto it = m_continuationDepths.find(threadID);
+                if (it != m_continuationDepths.end() && --it->second == 0)
+                    m_continuationDepths.erase(it);
+            });
+            action();
+            m_condition.notify_all();
+        }
+    }
+
+    void queueMainThreadAction(Function<void()> action) {
+        {
+            std::lock_guard lock(m_mutex);
+            m_mainThreadActions.push_back(std::move(action));
+        }
+        geode::queueInMainThread([this] {
+            doMainThreadActions();
+        });
+    }
+
+    void runMainThreadActionAndWait(Function<void()> action) {
+        auto done = std::make_shared<std::atomic_bool>(false);
+        queueMainThreadAction([this, action = std::move(action), done]() mutable {
+            auto completion = arc::scopeDtor([this, done] {
+                done->store(true);
+                m_condition.notify_all();
+            });
+            action();
+        });
+
+        std::unique_lock lock(m_mutex);
+        m_condition.wait(lock, [&done] {
+            return done->load();
+        });
+    }
+
+    void queueProgress(uint64_t processID, float progress, std::string state) {
+        progress = std::clamp(progress, 0.0f, 1.0f);
+        {
+            std::lock_guard lock(m_mutex);
+            auto job = std::find_if(m_queue.begin(), m_queue.end(), [processID](const auto& queued) {
+                return queued->m_id == processID;
+            });
+            if (job != m_queue.end())
+                (*job)->m_progress = progress;
+        }
+        queueMainThreadAction([this, processID, state = std::move(state)] {
+            float aggregateProgress;
+            {
+                std::lock_guard lock(m_mutex);
+                aggregateProgress = aggProgress();
+            }
+            StatsManager::SaveProcessProgressEvent(processID).send(aggregateProgress, state);
+        });
+    }
+
+    void start() {
+        {
+            std::lock_guard lock(m_mutex);
+            if (m_workerRunning || m_queue.empty() || !m_queueError.empty())
+                return;
+            m_workerRunning = true;
+        }
+
+        async::runtime().spawnBlocking<void>([this] {
+            run();
+        });
+    }
+
+    void run() {
+        while (true) {
+            std::shared_ptr<SaveJob> job;
+            uint64_t generationAtStart = 0;
+            {
+                std::lock_guard lock(m_mutex);
+                if (m_queue.empty()) {
+                    m_workerRunning = false;
+                    m_queueError.clear();
+                    m_totalProcesses = 0;
+                    m_completedProcesses = 0;
+                    m_condition.notify_all();
+                    return;
+                }
+                job = m_queue.front();
+                generationAtStart = m_queueGeneration;
+            }
+
+            queueMainThreadAction([processID = job->m_id] {
+                StatsManager::SaveProcessStartedEvent(processID).send();
+            });
+            queueProgress(job->m_id, 0.0f, "Starting");
+
+            Function<void(float, std::string)> reportProgress = [this, processID = job->m_id](float progress, std::string state) {
+                queueProgress(processID, progress, std::move(state));
+            };
+
+            Result<> result = job->m_cancellation.isCancelled() ? Err("Save process cancelled") : job->m_work(std::move(reportProgress), job->m_cancellation);
+
+            if (job->m_cancellation.isCancelled() && job->m_cancellable) {
+                {
+                    std::lock_guard lock(m_mutex);
+                    if (!m_queue.empty() && m_queue.front() == job)
+                        m_queue.pop_front();
+                    m_completedProcesses++;
+                    m_queueError.clear();
+                    if (!job->m_cacheKey.empty()) {
+                        auto cached = m_pendingData.find(job->m_cacheKey);
+                        if (cached != m_pendingData.end() && cached->second.m_processID == job->m_id)
+                            m_pendingData.erase(cached);
+                    }
+                }
+                runMainThreadActionAndWait([this, processID = job->m_id] {
+                    float aggregateProgress;
+                    {
+                        std::lock_guard lock(m_mutex);
+                        aggregateProgress = aggProgress();
+                    }
+                    StatsManager::SaveProcessProgressEvent(processID).send(aggregateProgress, "Cancelled");
+                    StatsManager::SaveProcessCancelledEvent(processID).send();
+                });
+                m_condition.notify_all();
+                continue;
+            }
+
+            if (result.isErr()) {
+                auto error = fmt::format("{}", result.unwrapErr());
+                {
+                    std::lock_guard lock(m_mutex);
+                    m_queueError = error;
+                }
+                runMainThreadActionAndWait([job, error = std::move(error)]() mutable {
+                    log::error("Failed to save {}: {}", job->m_name, error);
+                    if (job->m_afterFailure)
+                        job->m_afterFailure(error);
+                    StatsManager::SaveProcessCompletedEvent(job->m_id).send(error);
+                });
+                bool retryRequested = false;
+                {
+                    std::lock_guard lock(m_mutex);
+                    retryRequested = m_queueGeneration != generationAtStart;
+                    if (!retryRequested)
+                        m_workerRunning = false;
+                }
+                m_condition.notify_all();
+                if (!retryRequested)
+                    return;
+                continue;
+            }
+
+            float finalizingProgress;
+            {
+                std::lock_guard lock(m_mutex);
+                job->m_progress = 0.99f;
+                job->m_finalizing = true;
+                finalizingProgress = aggProgress();
+            }
+            queueMainThreadAction([processID = job->m_id, finalizingProgress] {
+                StatsManager::SaveProcessProgressEvent(processID).send(finalizingProgress, "Finalizing save");
+            });
+
+            runMainThreadActionAndWait([this, job] {
+                if (job->m_afterSuccess)
+                    job->m_afterSuccess();
+                float aggregateProgress;
+                {
+                    std::lock_guard lock(m_mutex);
+                    if (!m_queue.empty() && m_queue.front() == job)
+                        m_queue.pop_front();
+                    m_completedProcesses++;
+                    m_queueError.clear();
+                    if (!job->m_cacheKey.empty()) {
+                        auto cached = m_pendingData.find(job->m_cacheKey);
+                        if (cached != m_pendingData.end() && cached->second.m_processID == job->m_id)
+                            m_pendingData.erase(cached);
+                    }
+                    aggregateProgress = aggProgress();
+                }
+                StatsManager::SaveProcessProgressEvent(job->m_id).send(aggregateProgress, "Complete");
+                StatsManager::SaveProcessCompletedEvent(job->m_id).send("");
+            });
+            m_condition.notify_all();
+        }
+    }
+
+    Result<uint64_t> enqueue(
+        std::string name,
+        bool cancellable,
+        Function<Result<>(Function<void(float, std::string)>, arc::CancellationToken&)> work,
+        Function<void()> afterSuccess = {},
+        Function<void(const std::string&)> afterFailure = {},
+        std::string cacheKey = {},
+        PendingSaveData pendingData = std::monostate{}
+    ) {
+        auto job = std::make_shared<SaveJob>();
+        job->m_name = std::move(name);
+        job->m_cancellable = cancellable;
+        job->m_work = std::move(work);
+        job->m_afterSuccess = std::move(afterSuccess);
+        job->m_afterFailure = std::move(afterFailure);
+        job->m_cacheKey = std::move(cacheKey);
+        job->m_pendingData = std::move(pendingData);
+        uint64_t processID;
+        {
+            std::lock_guard lock(m_mutex);
+            if (StatsManager::isGameClosing && !m_flushing)
+                return Err("Cannot queue a save while the game is closing");
+            job->m_id = m_nextProcessID++;
+            processID = job->m_id;
+            m_queue.push_back(job);
+            m_totalProcesses++;
+            if (!job->m_cacheKey.empty())
+                m_pendingData.insert_or_assign(
+                    job->m_cacheKey,
+                    PendingSaveEntry{job->m_id, job->m_pendingData}
+                );
+            m_queueGeneration++;
+            m_queueError.clear();
+        }
+
+        queueProgress(processID, 0.0f, "Queued");
+        start();
+        return Ok(processID);
+    }
+
+    bool cancel(uint64_t processID) {
+        std::shared_ptr<SaveJob> cancelledJob;
+        bool cancelledBeforeStart = false;
+        {
+            std::lock_guard lock(m_mutex);
+            auto job = std::find_if(m_queue.begin(), m_queue.end(), [processID](const auto& queued) {
+                return queued->m_id == processID;
+            });
+            if (job == m_queue.end() || !(*job)->m_cancellable)
+                return false;
+            if ((*job)->m_finalizing)
+                return false;
+
+            cancelledJob = *job;
+            cancelledJob->m_cancellation.cancel();
+            if (job != m_queue.begin()) {
+                m_queue.erase(job);
+                cancelledJob.reset();
+                m_completedProcesses++;
+                cancelledBeforeStart = true;
+            }
+            m_queueGeneration++;
+        }
+
+        if (cancelledBeforeStart) {
+            queueMainThreadAction([this, processID] {
+                float aggregateProgress;
+                {
+                    std::lock_guard lock(m_mutex);
+                    aggregateProgress = aggProgress();
+                }
+                StatsManager::SaveProcessProgressEvent(processID).send(aggregateProgress, "Cancelled");
+                StatsManager::SaveProcessCancelledEvent(processID).send();
+            });
+        }
+        return true;
+    }
+
+    Result<> flush() {
+        {
+            std::lock_guard lock(m_mutex);
+            if (m_continuationDepths.contains(std::this_thread::get_id()))
+                return Err("Cannot flush pending saves from a save completion callback");
+        }
+
+        {
+            std::lock_guard lock(m_mutex);
+            m_flushing = true;
+        }
+        auto flushScope = arc::scopeDtor([this] {
+            std::lock_guard lock(m_mutex);
+            m_flushing = false;
+        });
+
+        while (true) {
+            start();
+            doMainThreadActions();
+
+            std::unique_lock lock(m_mutex);
+            if (!m_workerRunning && m_queue.empty() && m_mainThreadActions.empty()) {
+                lock.unlock();
+                return Ok();
+            }
+            if (!m_workerRunning && !m_queue.empty() && !m_queueError.empty() && m_mainThreadActions.empty()) {
+                auto error = m_queueError;
+                lock.unlock();
+                return Err("Failed to flush pending Death Tracker saves: {}", error);
+            }
+            m_condition.wait_for(lock, std::chrono::milliseconds(10));
+        }
+    }
+};
+
+StatsManager::SaveQueue StatsManager::m_saveQueue{};
 
 asp::fs::Path StatsManager::getSavesFolderPath() {
     return Settings::getSavePath();
+}
+
+bool StatsManager::cancelSaveProcess(uint64_t processID) {
+    return m_saveQueue.cancel(processID);
+}
+
+Result<> StatsManager::flushPendingSaves() {
+    return m_saveQueue.flush();
 }
 
 std::array<std::string, 62> StatsManager::m_AllFontsMap{
@@ -103,6 +485,9 @@ Result<LevelMetadata, ErrorWithCode> StatsManager::getMetadata(const std::string
 Result<LevelMetadata, ErrorWithCode> StatsManager::getMetadata(const asp::fs::Path& path) {
     auto levelSaveFilePath = path / StatsManager::METADATA_FILE_NAME;
 
+    if (auto pending = m_saveQueue.getPendingSaveData<LevelMetadata>(levelSaveFilePath.string()))
+        return Ok(std::move(*pending));
+
     if (!StatsManager::getSavesFolderPath().exists())
         return Err("Invalid save directory!");
 
@@ -131,14 +516,20 @@ Result<Session, ErrorWithCode> StatsManager::getSession(const asp::fs::Path& pat
     if (!StatsManager::getSavesFolderPath().exists())
         return Err("Invalid save directory!");
 
-    if (!levelSaveFilePath.exists())
-        return Err(ErrorWithCode("no stats exist for level!", 1));
+    Session session;
+    if (auto pending = m_saveQueue.getPendingSaveData<Session>(levelSaveFilePath.string())) {
+        session = std::move(pending.value());
+    }
+    else {
+        if (!levelSaveFilePath.exists())
+            return Err(ErrorWithCode("no stats exist for level!", 1));
 
-    auto sessionRes = file::readJson(levelSaveFilePath);
-    if (sessionRes.isErr()) return Err("Session Corrupted");
-    auto sessionResult = sessionRes.unwrap().as<Session>();
-    if (sessionResult.isErr()) return Err("Session Corrupted");
-    auto session = std::move(sessionResult).unwrap();
+        auto sessionRes = file::readJson(levelSaveFilePath);
+        if (sessionRes.isErr()) return Err("Session Corrupted");
+        auto sessionResult = sessionRes.unwrap().as<Session>();
+        if (sessionResult.isErr()) return Err("Session Corrupted");
+        session = std::move(sessionResult).unwrap();
+    }
 
     if (!session.m_dataIsOverride && !session.m_timeRanges.empty()) {
         auto generalResult = getGeneral(path);
@@ -176,6 +567,9 @@ Result<GeneralData, ErrorWithCode> StatsManager::getGeneral(const asp::fs::Path&
 
     if (!StatsManager::getSavesFolderPath().exists())
         return Err("Invalid save directory!");
+
+    if (auto pending = m_saveQueue.getPendingSaveData<GeneralData>(levelSaveFilePath.string()))
+        return Ok(std::move(*pending));
 
     if (!levelSaveFilePath.exists() || levelSaveFilePath.empty())
         return Err(ErrorWithCode("no stats exist for level!", 1));
@@ -277,17 +671,33 @@ Result<> StatsManager::setMetadata(const LevelMetadata& stats, GJGameLevel* cons
     return Ok();
 }
 Result<> StatsManager::setMetadata(const LevelMetadata& stats, std::string_view levelKey) {
-    createFilesIfNeeded(levelKey);
+    auto key = std::string(levelKey);
+    auto path = getSavesFolderPath() / key / StatsManager::METADATA_FILE_NAME;
+    auto cacheKey = path.string();
+    auto data = std::make_shared<LevelMetadata>(stats);
 
-    auto levelSaveFilePath = getSavesFolderPath() / std::string(levelKey) / StatsManager::METADATA_FILE_NAME;
-
-    auto indentation = Dev::m_minifySaveFile
-        ? matjson::NO_INDENTATION
-        : 4;
-
-    auto jsonStr = matjson::Value(stats).dump(indentation);
-    GEODE_UNWRAP(file::writeString(levelSaveFilePath, jsonStr));
-
+    auto queued = m_saveQueue.enqueue(
+        fmt::format("metadata for level {}", key),
+        false,
+        [key, path, data](Function<void(float, std::string)> progress, arc::CancellationToken&) -> Result<> {
+            progress(0.1f, "Preparing metadata save");
+            createFilesIfNeeded(key);
+            auto indentation = Dev::m_minifySaveFile ? matjson::NO_INDENTATION : 4;
+            auto jsonStr = matjson::Value(*data).dump(indentation);
+            progress(0.75f, "Writing metadata file");
+            auto writeRes = file::writeStringSafe(path, jsonStr);
+            if (writeRes.isErr())
+                return Err("Failed to save metadata: {}", writeRes.unwrapErr());
+            progress(0.98f, "Metadata saved");
+            return Ok();
+        },
+        {},
+        {},
+        std::move(cacheKey),
+        std::shared_ptr<LevelMetadata>(data)
+    );
+    if (queued.isErr())
+        return Err("Failed to queue metadata save: {}", queued.unwrapErr());
     return Ok();
 }
 
@@ -298,16 +708,16 @@ Result<> StatsManager::setSession(Session& stats, GJGameLevel* const level, long
     return Ok();
 }
 Result<> StatsManager::setSession(Session& stats, const std::string& levelKey, long long sessionTime, bool updateLastPlayed) {
-    createFilesIfNeeded(levelKey);
+    return setSessionInternal(stats, levelKey, sessionTime, updateLastPlayed, true);
+}
 
-    auto levelSaveFilePath = getSavesFolderPath() / levelKey / StatsManager::SESSIONS_DIR_NAME / (std::to_string(sessionTime) + ".dt");
-
-    createFile(levelSaveFilePath, Session{});
-
-    auto indentation = Dev::m_minifySaveFile
-        ? matjson::NO_INDENTATION
-        : 4;
-
+Result<> StatsManager::setSessionInternal(
+    Session& stats,
+    const std::string& levelKey,
+    long long sessionTime,
+    bool updateLastPlayed,
+    bool syncRobtop
+) {
     if (updateLastPlayed) {
         auto now = StatsManager::getNowSeconds();
         stats.m_lastPlayed = now;
@@ -316,56 +726,237 @@ Result<> StatsManager::setSession(Session& stats, const std::string& levelKey, l
 
     stats.m_ownerLevelKey = levelKey;
 
-    if (currentLevel && currentSession.has_value() && currentSession->m_sessionStartDate == sessionTime) {
+    Ref<GJGameLevel> syncLevel;
+    if (syncRobtop && currentLevel && currentSession.has_value() && currentSession->m_sessionStartDate == sessionTime) {
         auto currentLevelKey = getLevelKey(currentLevel);
         if (currentLevelKey.isErr())
             return Err("Failed to sync RobTop session data: {}", currentLevelKey.unwrapErr());
-        if (currentLevelKey.unwrap() == levelKey)
-            GEODE_UNWRAP(syncRobtopSessionTracker(currentLevel, stats, levelKey));
+        if (currentLevelKey.unwrap() == levelKey) {
+            syncLevel = Ref<GJGameLevel>(currentLevel);
+        }
     }
+    auto shouldSync = static_cast<bool>(syncLevel);
 
-    auto jsonStr = matjson::Value(stats).dump(indentation);
-    GEODE_UNWRAP(file::writeString(levelSaveFilePath, jsonStr));
+    auto path = getSavesFolderPath() / levelKey / StatsManager::SESSIONS_DIR_NAME / (std::to_string(sessionTime) + ".dt");
+    auto cacheKey = path.string();
+    auto data = std::make_shared<Session>(stats);
+    auto syncData = std::make_shared<SessionSyncData>();
+    auto key = levelKey;
+    auto queued = m_saveQueue.enqueue(
+        fmt::format("session {} for level {}", sessionTime, levelKey),
+        false,
+        [key, path, data, syncData, sessionTime, shouldSync](Function<void(float, std::string)> progress, arc::CancellationToken&) -> Result<> {
+            progress(0.1f, "Preparing session save");
+            createFilesIfNeeded(key);
+            if (shouldSync) {
+                progress(0.15f, "Loading general data for session sync");
+                auto generalPath = getSavesFolderPath() / key / StatsManager::FROM0_FILE_NAME;
+                if (generalPath.exists() && !generalPath.empty()) {
+                    auto generalJson = file::readJson(generalPath);
+                    if (generalJson.isErr()) {
+                        syncData->m_error = "Failed to read general data for RobTop session sync";
+                    }
+                    else {
+                        auto generalResult = generalJson.unwrap().as<GeneralData>();
+                        if (generalResult.isErr())
+                            syncData->m_error = "Failed to parse general data for RobTop session sync";
+                        else
+                            syncData->m_general = std::move(generalResult).unwrap();
+                    }
+                }
 
+                if (syncData->m_error.empty()) {
+                    auto sessionsPath = getSavesFolderPath() / key / StatsManager::SESSIONS_DIR_NAME;
+                    auto directoryResult = asp::fs::iterDir(sessionsPath);
+                    std::set<long long> sessionTimes;
+                    if (directoryResult.isErr()) {
+                        syncData->m_error = fmt::format(
+                            "Failed to read sessions directory for RobTop session sync: {}",
+                            directoryResult.unwrapErr()
+                        );
+                    }
+                    else {
+                        for (const auto& entryResult : directoryResult.unwrap()) {
+                            if (entryResult.isErr()) {
+                                syncData->m_error = "Failed to read a session entry for RobTop session sync";
+                                break;
+                            }
+                            auto entry = entryResult.unwrap();
+                            if (!entry.isFile() || entry.path.extension() != "dt")
+                                continue;
+
+                            auto filename = entry.path.filename();
+                            if (!filename.has_value())
+                                continue;
+                            auto timeResult = geode::utils::numFromString<long long>(filename.value());
+                            if (timeResult.isOk())
+                                sessionTimes.insert(timeResult.unwrap());
+                        }
+                    }
+
+                    if (syncData->m_error.empty()) {
+                        progress(0.2f, "Loading session history");
+                        size_t sessionIndex = 0;
+                        for (auto savedTime : sessionTimes) {
+                            sessionIndex++;
+                            auto sessionCount = static_cast<float>(std::max<size_t>(1, sessionTimes.size()));
+                            progress(
+                                0.2f + 0.3f * static_cast<float>(sessionIndex) / sessionCount,
+                                fmt::format("Loading session {} of {}", sessionIndex, sessionTimes.size())
+                            );
+                            if (savedTime == sessionTime) {
+                                syncData->m_sessions.emplace_back(savedTime, *data);
+                                continue;
+                            }
+
+                            auto savedPath = getSavesFolderPath() / key / StatsManager::SESSIONS_DIR_NAME /
+                                (std::to_string(savedTime) + ".dt");
+                            auto savedJson = file::readJson(savedPath);
+                            if (savedJson.isErr()) {
+                                syncData->m_error = fmt::format(
+                                    "Failed to load session {} for RobTop session sync",
+                                    savedTime
+                                );
+                                break;
+                            }
+
+                            auto savedResult = savedJson.unwrap().as<Session>();
+                            if (savedResult.isErr()) {
+                                syncData->m_error = fmt::format(
+                                    "Failed to parse session {} for RobTop session sync",
+                                    savedTime
+                                );
+                                break;
+                            }
+
+                            auto savedSession = std::move(savedResult).unwrap();
+                            if (!savedSession.m_dataIsOverride && !savedSession.m_timeRanges.empty() && syncData->m_general) {
+                                auto filteredDeaths = syncData->m_general->m_deaths.filterOccurrences(savedSession.m_timeRanges);
+                                auto filteredRuns = syncData->m_general->m_runs.filterOccurrences(savedSession.m_timeRanges);
+                                auto deathsMerge = savedSession.m_data.m_deaths.merge(filteredDeaths);
+                                auto runsMerge = savedSession.m_data.m_runs.merge(filteredRuns);
+                                if (deathsMerge.isErr() || runsMerge.isErr()) {
+                                    syncData->m_error = fmt::format(
+                                        "Failed to derive session {} for RobTop session sync",
+                                        savedTime
+                                    );
+                                    break;
+                                }
+                            }
+                            syncData->m_sessions.emplace_back(savedTime, std::move(savedSession));
+                        }
+
+                        if (syncData->m_error.empty() && !sessionTimes.contains(sessionTime))
+                            syncData->m_sessions.emplace_back(sessionTime, *data);
+                    }
+                }
+            }
+
+            progress(0.55f, "Serializing session data");
+            auto indentation = Dev::m_minifySaveFile ? matjson::NO_INDENTATION : 4;
+            auto jsonStr = matjson::Value(*data).dump(indentation);
+            progress(0.8f, "Writing session file");
+            auto writeRes = file::writeStringSafe(path, jsonStr);
+            if (writeRes.isErr())
+                return Err("Failed to save session: {}", writeRes.unwrapErr());
+            progress(0.98f, "Session file saved");
+            return Ok();
+        },
+        [key, sessionTime, syncLevel, data, syncData, shouldSync] {
+            if (!shouldSync || !syncLevel)
+                return;
+            if (!syncData->m_error.empty()) {
+                log::error("{}", syncData->m_error);
+                return;
+            }
+
+            syncLevel->ensureSessionLog();
+            auto syncResult = syncRobtopSessionTracker(syncLevel, *data, *syncData);
+            if (syncResult.isErr()) {
+                log::error("Failed to sync RobTop session data: {}", syncResult.unwrapErr());
+                return;
+            }
+
+            bool savedCurrentSession = false;
+            if (currentLevel == syncLevel && currentSession.has_value()
+                && currentSession->m_sessionStartDate == sessionTime) {
+                currentSession->m_dataIsOverride = data->m_dataIsOverride;
+                currentSession->m_data.m_newBests.insert(
+                    data->m_data.m_newBests.begin(),
+                    data->m_data.m_newBests.end()
+                );
+
+                mergeDeathMapsByMaximum(currentSession->m_data.m_deaths, data->m_data.m_deaths);
+                mergeDeathMapsByMaximum(currentSession->m_data.m_runs, data->m_data.m_runs);
+                currentSession->m_data.m_playtimeGeneral.m_playtimeF0 = std::max(
+                    currentSession->m_data.m_playtimeGeneral.m_playtimeF0,
+                    data->m_data.m_playtimeGeneral.m_playtimeF0
+                );
+                currentSession->m_data.m_playtimeGeneral.m_playtimeRuns = std::max(
+                    currentSession->m_data.m_playtimeGeneral.m_playtimeRuns,
+                    data->m_data.m_playtimeGeneral.m_playtimeRuns
+                );
+                currentSession->m_data.m_playtimePaused.m_playtimeF0 = std::max(
+                    currentSession->m_data.m_playtimePaused.m_playtimeF0,
+                    data->m_data.m_playtimePaused.m_playtimeF0
+                );
+                currentSession->m_data.m_playtimePaused.m_playtimeRuns = std::max(
+                    currentSession->m_data.m_playtimePaused.m_playtimeRuns,
+                    data->m_data.m_playtimePaused.m_playtimeRuns
+                );
+                currentSession->m_data.m_playtimeDead.m_playtimeF0 = std::max(
+                    currentSession->m_data.m_playtimeDead.m_playtimeF0,
+                    data->m_data.m_playtimeDead.m_playtimeF0
+                );
+                currentSession->m_data.m_playtimeDead.m_playtimeRuns = std::max(
+                    currentSession->m_data.m_playtimeDead.m_playtimeRuns,
+                    data->m_data.m_playtimeDead.m_playtimeRuns
+                );
+
+                auto currentSaveResult = setSessionInternal(
+                    currentSession.value(),
+                    key,
+                    sessionTime,
+                    false,
+                    false
+                );
+                if (currentSaveResult.isErr())
+                    log::error("Failed to queue synchronized session data: {}", currentSaveResult.unwrapErr());
+                else
+                    savedCurrentSession = true;
+            }
+
+            if (!savedCurrentSession) {
+                auto saveResult = setSessionInternal(*data, key, sessionTime, false, false);
+                if (saveResult.isErr())
+                    log::error("Failed to queue RobTop session data: {}", saveResult.unwrapErr());
+            }
+        },
+        {},
+        std::move(cacheKey),
+        std::shared_ptr<Session>(data)
+    );
+    if (queued.isErr())
+        return Err("Failed to queue session save: {}", queued.unwrapErr());
     return Ok();
 }
 
 Result<> StatsManager::syncRobtopSessionTracker(
     GJGameLevel* level,
     Session& session,
-    const std::string& levelKey,
-    bool syncActiveSession
+    const SessionSyncData& syncData
 ) {
     if (!level)
         return Err("Cannot sync RobTop session data without a level");
 
-    if (syncActiveSession) {
-        auto generalResult = getGeneral(levelKey);
-        if (generalResult.isOk()) {
-            auto general = std::move(generalResult).unwrap();
-            auto mergeByMaximum = [](ComplexDeathMap& target, const ComplexDeathMap& source) {
-                for (const auto& [key, incoming] : source.m_records) {
-                    auto [it, inserted] = target.m_records.try_emplace(key, incoming);
-                    if (inserted || incoming.m_deaths <= it->second.m_deaths) continue;
-
-                    it->second.m_deaths = incoming.m_deaths;
-                    it->second.m_occurrences = incoming.m_occurrences;
-                }
-            };
-
-            mergeByMaximum(session.m_data.m_deaths, general.m_deaths.filterOccurrences(session.m_timeRanges));
-            mergeByMaximum(session.m_data.m_runs, general.m_runs.filterOccurrences(session.m_timeRanges));
-        }
-        else if (generalResult.unwrapErr().m_code != 1) {
-            return Err("Failed to load general data for RobTop session sync: {}", generalResult.unwrapErr().m_error);
-        }
+    if (syncData.m_general) {
+        const auto& general = syncData.m_general.value();
+        mergeDeathMapsByMaximum(session.m_data.m_deaths, general.m_deaths.filterOccurrences(session.m_timeRanges));
+        mergeDeathMapsByMaximum(session.m_data.m_runs, general.m_runs.filterOccurrences(session.m_timeRanges));
     }
 
-    auto activeSessionStart = syncActiveSession
-        ? session.m_sessionStartDate
-        : std::numeric_limits<long long>::min();
-    auto nativeCurrentSessionMatches = syncActiveSession && level->m_sessionStartUnix > 0
-        && static_cast<long long>(level->m_sessionStartUnix) == activeSessionStart;
+    auto activeSessionStart = session.m_sessionStartDate;
+    auto nativeCurrentSessionMatches = level->m_sessionStartUnix > 0 && static_cast<long long>(level->m_sessionStartUnix) == activeSessionStart;
 
     auto serializeSessionLogEntry = [](const Session& loggedSession) {
         constexpr uint64_t nanosecondsPerSecond = 1000000000ULL;
@@ -440,28 +1031,21 @@ Result<> StatsManager::syncRobtopSessionTracker(
         );
     };
 
-    level->ensureSessionLog();
     if (level->m_sessionLog.empty() && !level->m_compressedSessionLog.empty())
         return Err("Failed to decompress RobTop session history");
 
-    auto sessionsToSync = getAllSessionTimesForLevel(levelKey);
-    std::vector<std::pair<long long, Session>> savedSessions;
-    savedSessions.reserve(sessionsToSync.size());
-    for (auto sessionTime : sessionsToSync) {
-        if (sessionTime == activeSessionStart) {
-            savedSessions.emplace_back(sessionTime, session);
-            continue;
+    auto savedSessions = syncData.m_sessions;
+    auto activeSavedSession = std::find_if(
+        savedSessions.begin(),
+        savedSessions.end(),
+        [activeSessionStart](const auto& savedSession) {
+            return savedSession.first == activeSessionStart;
         }
-
-        auto savedSessionResult = getSession(levelKey, sessionTime);
-        if (savedSessionResult.isErr())
-            return Err(
-                "Failed to load session {} for RobTop session sync: {}",
-                sessionTime,
-                savedSessionResult.unwrapErr().m_error
-            );
-        savedSessions.emplace_back(sessionTime, std::move(savedSessionResult).unwrap());
-    }
+    );
+    if (activeSavedSession == savedSessions.end())
+        savedSessions.emplace_back(activeSessionStart, session);
+    else
+        activeSavedSession->second = session;
 
     auto sessionContainsTimestamp = [](const Session& savedSession, long long timestamp) {
         if (!savedSession.m_timeRanges.empty()) {
@@ -505,7 +1089,7 @@ Result<> StatsManager::syncRobtopSessionTracker(
         }
     }
 
-    if (syncActiveSession && level->m_sessionStartUnix > 0 && !nativeCurrentSessionMatches) {
+    if (level->m_sessionStartUnix > 0 && !nativeCurrentSessionMatches) {
         auto nativeSessionTime = static_cast<long long>(level->m_sessionStartUnix);
         auto representedByModSession = std::any_of(
             savedSessions.begin(),
@@ -545,15 +1129,6 @@ Result<> StatsManager::syncRobtopSessionTracker(
         if (!synchronizedSessionLog.empty())
             synchronizedSessionLog += '|';
         synchronizedSessionLog += entry;
-    }
-
-    if (!syncActiveSession) {
-        auto changed = level->m_sessionLog != synchronizedSessionLog;
-        level->m_sessionLog = std::move(synchronizedSessionLog);
-        level->m_sessionLogDirty = level->m_sessionLogDirty || changed;
-        if (changed)
-            GameLevelManager::sharedState()->saveLevel(level);
-        return Ok();
     }
 
     std::map<int, uint64_t> sessionDeaths;
@@ -728,51 +1303,67 @@ Result<> StatsManager::setGeneral(const GeneralData& stats, GJGameLevel* const l
     return Ok();
 }
 Result<> StatsManager::setGeneral(const GeneralData& stats, std::string_view levelKey) {
-    createFilesIfNeeded(levelKey);
+    auto key = std::string(levelKey);
+    auto path = getSavesFolderPath() / key / StatsManager::FROM0_FILE_NAME;
+    auto cacheKey = path.string();
+    auto data = std::make_shared<GeneralData>(stats);
+    auto syncData = std::make_shared<RobtopGeneralSyncData>();
 
-    auto levelSaveFilePath = getSavesFolderPath() / std::string(levelKey) / StatsManager::FROM0_FILE_NAME;
+    auto queued = m_saveQueue.enqueue(
+        fmt::format("general data for level {}", key),
+        false,
+        [key, path, data, syncData](Function<void(float, std::string)> progress, arc::CancellationToken&) -> Result<> {
+            progress(0.1f, "Preparing general data save");
+            createFilesIfNeeded(key);
+            auto indentation = Dev::m_minifySaveFile ? matjson::NO_INDENTATION : 4;
+            auto jsonStr = matjson::Value(*data).dump(indentation);
+            progress(0.75f, "Writing general data file");
+            auto writeRes = file::writeStringSafe(path, jsonStr);
+            if (writeRes.isErr())
+                return Err("Failed to save general data: {}", writeRes.unwrapErr());
+            progress(0.9f, "Preparing RobTop sync data");
+            *syncData = prepareRobtopDeathTrackerData(*data);
+            progress(0.98f, "General data saved");
+            return Ok();
+        },
+        [key, syncData] {
+            GJGameLevel* levelToSync = nullptr;
+            if (currentLevel) {
+                auto currentLevelKey = getLevelKey(currentLevel);
+                if (currentLevelKey.isOk() && currentLevelKey.unwrap() == key)
+                    levelToSync = currentLevel;
+            }
 
-    auto indentation = Dev::m_minifySaveFile
-        ? matjson::NO_INDENTATION
-        : 4;
+            auto dtLayer = DTLayer::get();
+            if (!levelToSync && dtLayer && dtLayer->m_Level) {
+                auto displayedLevelKey = getLevelKey(dtLayer->m_Level);
+                if (displayedLevelKey.isOk() && displayedLevelKey.unwrap() == key)
+                    levelToSync = dtLayer->m_Level;
+            }
 
-    auto jsonStr = matjson::Value(stats).dump(indentation);
-    GEODE_UNWRAP(file::writeString(levelSaveFilePath, jsonStr));
-
-    GJGameLevel* levelToSync = nullptr;
-    if (currentLevel) {
-        auto currentLevelKey = getLevelKey(currentLevel);
-        if (currentLevelKey.isOk() && currentLevelKey.unwrap() == levelKey)
-            levelToSync = currentLevel;
-    }
-
-    auto dtLayer = DTLayer::get();
-    if (!levelToSync && dtLayer && dtLayer->m_Level) {
-        auto displayedLevelKey = getLevelKey(dtLayer->m_Level);
-        if (displayedLevelKey.isOk() && displayedLevelKey.unwrap() == levelKey)
-            levelToSync = dtLayer->m_Level;
-    }
-
-    if (levelToSync) {
-        auto syncResult = updateRobtopDeathTracker(levelToSync, stats);
-        if (syncResult.isErr())
-            log::error("Failed to sync RobTop death data for {}: {}", levelKey, syncResult.unwrapErr());
-    }
-
+            if (levelToSync) {
+                auto syncResult = updateRobtopDeathTracker(levelToSync, *syncData);
+                if (syncResult.isErr())
+                    log::error("Failed to sync RobTop death data for {}: {}", key, syncResult.unwrapErr());
+            }
+        },
+        {},
+        std::move(cacheKey),
+        std::shared_ptr<GeneralData>(data)
+    );
+    if (queued.isErr())
+        return Err("Failed to queue general data save: {}", queued.unwrapErr());
     return Ok();
 }
 
-Result<> StatsManager::updateRobtopDeathTracker(GJGameLevel* level, const GeneralData& stats) {
-    if (!level)
-        return Err("Cannot update RobTop death data without a level");
-
+StatsManager::RobtopGeneralSyncData StatsManager::prepareRobtopDeathTrackerData(const GeneralData& stats) {
+    RobtopGeneralSyncData prepared;
     constexpr auto addCount = [](std::map<int, int>& target, int percent, uint64_t count) {
         auto& stored = target[percent];
         auto available = static_cast<uint64_t>(std::numeric_limits<int>::max() - stored);
         stored += static_cast<int>(std::min(available, count));
     };
 
-    std::map<int, int> deathsPerPercent;
     for (const auto& [run, death] : stats.m_deaths.filterCheatedRuns().m_records) {
         auto percent = static_cast<int64_t>(std::floor(
             static_cast<double>(run.first) / ComplexPercent::unitsPerPercent
@@ -780,10 +1371,9 @@ Result<> StatsManager::updateRobtopDeathTracker(GJGameLevel* level, const Genera
         if (percent < std::numeric_limits<int>::min() || percent > std::numeric_limits<int>::max())
             continue;
 
-        addCount(deathsPerPercent, static_cast<int>(percent), death.m_deaths);
+        addCount(prepared.m_deathsPerPercent, static_cast<int>(percent), death.m_deaths);
     }
 
-    std::map<std::pair<int, int>, int> startPosDeaths;
     for (const auto& [run, death] : stats.m_runs.filterCheatedRuns().m_records) {
         if (!run.second.has_value())
             continue;
@@ -798,10 +1388,42 @@ Result<> StatsManager::updateRobtopDeathTracker(GJGameLevel* level, const Genera
             continue;
 
         auto key = std::make_pair(static_cast<int>(start), static_cast<int>(end));
-        auto& stored = startPosDeaths[key];
+        auto& stored = prepared.m_startPosDeaths[key];
         auto available = static_cast<uint64_t>(std::numeric_limits<int>::max() - stored);
         stored += static_cast<int>(std::min(available, death.m_deaths));
     }
+
+    double ownBest = 0;
+    for (const auto percent : stats.m_newBests)
+        ownBest = std::max(ownBest, percent);
+    for (const auto& [run, death] : stats.m_deaths.filterCheatedRuns().m_records)
+        ownBest = std::max(ownBest, death.m_runEndPercent.asPercent());
+    prepared.m_bestPercent = static_cast<int>(std::clamp(std::floor(ownBest), 0.0, 100.0));
+
+    constexpr uint64_t nanosecondsPerSecond = 1000000000ULL;
+    uint64_t totalPlaytime = 0;
+    auto addPlaytime = [&totalPlaytime](uint64_t value) {
+        totalPlaytime += std::min(value, std::numeric_limits<uint64_t>::max() - totalPlaytime);
+    };
+    addPlaytime(stats.m_playtimeGeneral.m_playtimeF0);
+    addPlaytime(stats.m_playtimeGeneral.m_playtimeRuns);
+    addPlaytime(stats.m_playtimePaused.m_playtimeF0);
+    addPlaytime(stats.m_playtimePaused.m_playtimeRuns);
+    addPlaytime(stats.m_playtimeDead.m_playtimeF0);
+    addPlaytime(stats.m_playtimeDead.m_playtimeRuns);
+    prepared.m_playtimeSeconds = static_cast<int>(std::min<uint64_t>(
+        totalPlaytime / nanosecondsPerSecond,
+        static_cast<uint64_t>(std::numeric_limits<int>::max())
+    ));
+    return prepared;
+}
+
+Result<> StatsManager::updateRobtopDeathTracker(GJGameLevel* level, const RobtopGeneralSyncData& stats) {
+    if (!level)
+        return Err("Cannot update RobTop death data without a level");
+
+    auto deathsPerPercent = stats.m_deathsPerPercent;
+    auto startPosDeaths = stats.m_startPosDeaths;
 
     auto parseNativeDeaths = [](std::string const& data, bool startPos) {
         std::map<std::pair<int, int>, int> parsed;
@@ -860,35 +1482,13 @@ Result<> StatsManager::updateRobtopDeathTracker(GJGameLevel* level, const Genera
     level->m_deathsPerPercent = std::move(encodeDeaths);
     level->m_startPosDeathCounts = std::move(encodeStartPosDeaths);
 
-    double ownBest = 0;
-    for (const auto percent : stats.m_newBests)
-        ownBest = std::max(ownBest, percent);
-    for (const auto& [run, death] : stats.m_deaths.filterCheatedRuns().m_records)
-        ownBest = std::max(ownBest, death.m_runEndPercent.asPercent());
-
-    auto robtopBest = static_cast<int>(std::clamp(std::floor(ownBest), 0.0, 100.0));
-    if (level->m_newNormalPercent2.value() < robtopBest) {
-        level->m_newNormalPercent2 = robtopBest;
+    if (level->m_newNormalPercent2.value() < stats.m_bestPercent) {
+        level->m_newNormalPercent2 = stats.m_bestPercent;
         changed = true;
     }
 
-    constexpr uint64_t nanosecondsPerSecond = 1000000000ULL;
-    uint64_t totalPlaytime = 0;
-    auto addPlaytime = [&totalPlaytime](uint64_t value) {
-        totalPlaytime += std::min(value, std::numeric_limits<uint64_t>::max() - totalPlaytime);
-    };
-    addPlaytime(stats.m_playtimeGeneral.m_playtimeF0);
-    addPlaytime(stats.m_playtimeGeneral.m_playtimeRuns);
-    addPlaytime(stats.m_playtimePaused.m_playtimeF0);
-    addPlaytime(stats.m_playtimePaused.m_playtimeRuns);
-    addPlaytime(stats.m_playtimeDead.m_playtimeF0);
-    addPlaytime(stats.m_playtimeDead.m_playtimeRuns);
-    auto robtopPlaytime = static_cast<int>(std::min<uint64_t>(
-        totalPlaytime / nanosecondsPerSecond,
-        static_cast<uint64_t>(std::numeric_limits<int>::max())
-    ));
-    if (level->m_totalPlayTime < robtopPlaytime) {
-        level->m_totalPlayTime = robtopPlaytime;
+    if (level->m_totalPlayTime < stats.m_playtimeSeconds) {
+        level->m_totalPlayTime = stats.m_playtimeSeconds;
         changed = true;
     }
 
@@ -919,151 +1519,158 @@ Result<> StatsManager::updateRobtopDeathTracker(GJGameLevel* level, const Genera
     return Ok();
 }
 
-void StatsManager::addBackup(const std::string& levelKey, bool saveLevelStats, std::optional<int> sessionsToSave, bool showNotifications) {
-    // log::info("adding backup for level {} | {} | {}", levelKey, saveLevelStats, sessionsToSave);
+uint64_t StatsManager::addBackup(
+    const std::string& levelKey,
+    bool saveLevelStats,
+    std::optional<int> sessionsToSave,
+    bool showNotifications,
+    Function<void()> onComplete
+) {
+    auto key = levelKey;
+    auto backupRoot = getSavesFolderPath() / key / StatsManager::BACKUPS_DIR_NAME;
+    auto maxBackupAmount = Settings::getMaxBackupAmount();
 
-    auto progressFunc = [](float progress01) {
-        // maybe ill use this later for somethn idk bruh
-    };
+    auto queued = m_saveQueue.enqueue(
+        fmt::format("backup for level {}", key),
+        true,
+        [key, backupRoot, saveLevelStats, sessionsToSave, maxBackupAmount](Function<void(float, std::string)> progress, arc::CancellationToken& cancellation) -> Result<> {
+            auto sourceRoot = getSavesFolderPath() / key;
+            auto metadataPath = sourceRoot / StatsManager::METADATA_FILE_NAME;
+            if (!metadataPath.exists())
+                return Err("No level metadata exists to back up");
 
-    auto backupFunc = [levelKey, saveLevelStats, sessionsToSave, progressFunc]() -> arc::Future<Result<>> {
-        progressFunc(0.0f);
-        auto metaRes = getMetadata(levelKey);
-        if (metaRes.isErr()) co_return Err("No level to back up! {}", metaRes.unwrapErr().m_error);
-        auto metadata = metaRes.unwrap();
-        
-        createFilesIfNeeded(levelKey);
-        progressFunc(0.1f);
+            auto backupRootResult = geode::utils::file::createDirectoryAll(backupRoot);
+            if (backupRootResult.isErr())
+                return Err("Failed to create backups folder: {}", backupRootResult.unwrapErr());
 
-        auto levelBackupsFilePath = getSavesFolderPath() / levelKey / StatsManager::BACKUPS_DIR_NAME;
+            auto backupName = StatsManager::getNowSeconds();
+            auto existingBackups = StatsManager::getBackupsCount(key);
+            while (existingBackups.contains(backupName))
+                backupName++;
+            auto backupPath = backupRoot / std::to_string(backupName);
 
-        auto lvlBackupsDirRes = geode::utils::file::createDirectory(levelBackupsFilePath);
-        if (lvlBackupsDirRes.isErr()) co_return Err("failed to create backups folder! {}", lvlBackupsDirRes.unwrapErr());
+            auto backupDirResult = geode::utils::file::createDirectoryAll(backupPath);
+            if (backupDirResult.isErr())
+                return Err("Failed to create backup folder: {}", backupDirResult.unwrapErr());
 
-        auto currBackupName = StatsManager::getNowSeconds();
+            auto cleanupPartialBackup = [&]() {
+                if (!backupPath.exists())
+                    return;
+                auto removeResult = asp::fs::removeDirAll(backupPath);
+                if (removeResult.isErr())
+                    log::error("Failed to remove incomplete backup {}: {}", backupPath, removeResult.unwrapErr());
+            };
+            auto fail = [&](std::string message) -> Result<> {
+                cleanupPartialBackup();
+                return Err("{}", message);
+            };
+            auto checkCancelled = [&]() {
+                if (!cancellation.isCancelled())
+                    return false;
+                cleanupPartialBackup();
+                return true;
+            };
 
-        levelBackupsFilePath /= std::to_string(currBackupName);
+            progress(0.1f, "Preparing backup");
+            if (checkCancelled())
+                return Err("Save process cancelled");
 
-        auto lvlBackupDirRes = geode::utils::file::createDirectory(levelBackupsFilePath);
-        if (lvlBackupDirRes.isErr()) co_return Err("failed to create backup folder! {}", lvlBackupDirRes.unwrapErr());
-        progressFunc(0.2f);
-
-        if (saveLevelStats) {
-
-            if (getGeneral(levelKey).isErr()) {
-                (void)deleteBackup(levelKey, currBackupName);
-
-                co_return Err("backup failed! failed to read general stats");
-            }
-
-            auto copyRes = asp::fs::copy(getSavesFolderPath() / levelKey / StatsManager::FROM0_FILE_NAME, levelBackupsFilePath / StatsManager::FROM0_FILE_NAME);
-            if (copyRes.isErr()) co_return Err("Failed to backup level stats: {}", copyRes.unwrapErr());
-        }
-        else if (sessionsToSave.has_value() && (getSavesFolderPath() / levelKey / StatsManager::FROM0_FILE_NAME).exists()) {
-            auto copyRes = asp::fs::copy(
-                getSavesFolderPath() / levelKey / StatsManager::FROM0_FILE_NAME,
-                levelBackupsFilePath / StatsManager::FROM0_FILE_NAME
-            );
-            if (copyRes.isErr()) co_return Err("Failed to back up general data required by sessions: {}", copyRes.unwrapErr());
-        }
-        progressFunc(0.35f);
-
-        auto backupsAmount = Settings::getMaxBackupAmount();
-
-        if (backupsAmount != std::nullopt) {
-            auto count = getBackupsCount(levelKey);
-
-            if (count.size() > backupsAmount.value()) {
-                int index = 0;
-                for (const auto& backupName : count)
-                {
-                    if (index == count.size() - backupsAmount.value()) break;
-
-                    (void)deleteBackup(levelKey, backupName);
-
-                    index++;
-                }
-            }
-        }
-        progressFunc(0.5f);
-
-        auto copyRes = asp::fs::copy(getSavesFolderPath() / levelKey / StatsManager::METADATA_FILE_NAME, levelBackupsFilePath / StatsManager::METADATA_FILE_NAME);
-        if (copyRes.isErr()) co_return Err("Failed to backup level metadata: {}", copyRes.unwrapErr());
-        progressFunc(0.7f);
-
-        if (sessionsToSave == std::nullopt) {
-            progressFunc(1.0f);
-            co_return Ok();
-        }
-
-        if (sessionsToSave.value() >= -1) {
-            levelBackupsFilePath /= StatsManager::SESSIONS_DIR_NAME;
-
-            auto lvlBackupsDirRes = geode::utils::file::createDirectory(levelBackupsFilePath);
-            if (lvlBackupsDirRes.isErr()) co_return Err("failed to create backup sessions folder! {}", lvlBackupsDirRes.unwrapErr());
-
-            std::set<long long, std::greater<long long>> sessionTimes{};
-            auto nonSorted = getAllSessionTimesForLevel(levelKey);
-            sessionTimes.insert(nonSorted.begin(), nonSorted.end());
-
-            int numToSave = sessionsToSave.value();
-            if (numToSave == -1)
-                numToSave = sessionTimes.size();
-
-            int index = 0;
-            for (const auto& sessionTime : sessionTimes)
-            {
-                if (index == numToSave) break;
-
-                if (getSession(levelKey, sessionTime).isErr()) {
-                    log::error("Failed to backup session {}", sessionTime);
-                    index++;
-                    continue;
+            auto generalPath = sourceRoot / StatsManager::FROM0_FILE_NAME;
+            if (saveLevelStats || (sessionsToSave.has_value() && generalPath.exists())) {
+                if (saveLevelStats) {
+                    auto generalJson = file::readJson(generalPath);
+                    if (generalJson.isErr() || generalJson.unwrap().as<GeneralData>().isErr())
+                        return fail("Failed to read general stats for backup");
                 }
 
-                auto copyRes = asp::fs::copy(
-                    getSavesFolderPath() / levelKey / StatsManager::SESSIONS_DIR_NAME / (std::to_string(sessionTime) + ".dt"), 
-                    levelBackupsFilePath / (std::to_string(sessionTime) + ".dt")
-                );
-                if (copyRes.isErr()) co_return Err("Failed to backup session {}: {}", sessionTime, copyRes.unwrapErr());
+                progress(0.2f, "Copying general data");
+                auto copyResult = asp::fs::copy(generalPath, backupPath / StatsManager::FROM0_FILE_NAME);
+                if (copyResult.isErr())
+                    return fail(fmt::format("Failed to copy general data: {}", copyResult.unwrapErr()));
+            }
 
-                index++;
-                if (numToSave > 0) {
-                    float sessionProgress = 0.7f + 0.3f * (static_cast<float>(index) / static_cast<float>(numToSave));
-                    if (sessionProgress > 1.0f) sessionProgress = 1.0f;
-                    progressFunc(sessionProgress);
+            progress(0.4f, "Copying level metadata");
+            auto metadataCopy = asp::fs::copy(metadataPath, backupPath / StatsManager::METADATA_FILE_NAME);
+            if (metadataCopy.isErr())
+                return fail(fmt::format("Failed to copy metadata: {}", metadataCopy.unwrapErr()));
+            progress(0.5f, "Level metadata copied");
+            if (checkCancelled())
+                return Err("Save process cancelled");
+
+            if (sessionsToSave.has_value() && sessionsToSave.value() >= -1) {
+                auto sessionsBackupPath = backupPath / StatsManager::SESSIONS_DIR_NAME;
+                auto sessionsDirResult = geode::utils::file::createDirectoryAll(sessionsBackupPath);
+                if (sessionsDirResult.isErr())
+                    return fail(fmt::format("Failed to create backup sessions folder: {}", sessionsDirResult.unwrapErr()));
+
+                auto allSessions = StatsManager::getAllSessionTimesForLevel(key);
+                std::vector<long long> sessionTimes(allSessions.begin(), allSessions.end());
+                std::sort(sessionTimes.begin(), sessionTimes.end(), std::greater<>());
+
+                auto numToSave = sessionsToSave.value() == -1 ? static_cast<int>(sessionTimes.size()) : sessionsToSave.value();
+                numToSave = std::min<int>(numToSave, static_cast<int>(sessionTimes.size()));
+                for (int i = 0; i < numToSave; i++) {
+                    auto sessionProgress = 0.5f + 0.45f * static_cast<float>(i + 1)
+                        / static_cast<float>(std::max(1, numToSave));
+                    progress(
+                        sessionProgress,
+                        fmt::format("Copying session {} of {}", i + 1, numToSave)
+                    );
+                    if (checkCancelled())
+                        return Err("Save process cancelled");
+
+                    auto sessionPath = sourceRoot / StatsManager::SESSIONS_DIR_NAME /
+                        (std::to_string(sessionTimes[i]) + ".dt");
+                    auto sessionJson = file::readJson(sessionPath);
+                    if (sessionJson.isErr() || sessionJson.unwrap().as<Session>().isErr())
+                        return fail(fmt::format("Failed to read session {}", sessionTimes[i]));
+
+                    auto sessionCopy = asp::fs::copy(
+                        sessionPath,
+                        sessionsBackupPath / (std::to_string(sessionTimes[i]) + ".dt")
+                    );
+                    if (sessionCopy.isErr())
+                        return fail(fmt::format("Failed to copy session {}: {}", sessionTimes[i], sessionCopy.unwrapErr()));
                 }
             }
 
-            if (!sessionTimes.size())
-                progressFunc(1.0f);
-        }
-        else progressFunc(1.0f);
-        
-        co_return Ok();
-    };
+            if (checkCancelled())
+                return Err("Save process cancelled");
 
-    if (StatsManager::isGameClosing) {
-        return;
-    }
+            if (maxBackupAmount.has_value()) {
+                progress(0.97f, "Applying backup retention");
+                auto backups = StatsManager::getBackupsCount(key);
+                while (backups.size() > maxBackupAmount.value()) {
+                    auto oldestBackup = *backups.begin();
+                    auto deleteResult = StatsManager::deleteBackup(key, oldestBackup);
+                    if (deleteResult.isErr())
+                        log::error("Failed to remove old backup {}: {}", oldestBackup, deleteResult.unwrapErr());
+                    backups.erase(oldestBackup);
+                }
+            }
 
-    if (backupHandler.isValid()) {
-        backupHandler.abort();
-    }
-
-    backupHandler = async::spawn(
-        backupFunc,
-        [showNotifications](Result<> res) {
-            if (!showNotifications) return;
-
-            if (res.isErr()) {
-                log::error("{}", res.unwrapErr());
+            progress(0.98f, "Backup files saved");
+            return Ok();
+        },
+        [showNotifications, onComplete = std::move(onComplete)]() mutable {
+            if (showNotifications)
+                Notification::create("Created backup successfully!", NotificationIcon::Success)->show();
+            if (onComplete)
+                onComplete();
+        },
+        [showNotifications](const std::string&) {
+            if (showNotifications)
                 Notification::create("Failed to create backup!", NotificationIcon::Error)->show();
-            }
-            else Notification::create("Created backup successfully!", NotificationIcon::Success)->show();
         }
     );
-    backupHandler.setName("DT-backup-task");
+
+    if (queued.isErr()) {
+        log::error("Failed to queue backup for level {}: {}", key, queued.unwrapErr());
+        if (showNotifications)
+            Notification::create("Failed to create backup!", NotificationIcon::Error)->show();
+        return 0;
+    }
+    return queued.unwrap();
 }
 
 void StatsManager::createFilesIfNeeded(std::string_view levelKey) {
@@ -1316,9 +1923,8 @@ bool StatsManager::safeCheckCurrF0() {
 /* utility functions
 ===================== */
 long long StatsManager::getNowSeconds() {
-    using namespace std::chrono;
-    auto now = system_clock::now();
-    return time_point_cast<seconds>(now).time_since_epoch().count();
+    auto now = std::chrono::system_clock::now();
+    return std::chrono::time_point_cast<std::chrono::seconds>(now).time_since_epoch().count();
 }
 
 Result<std::string> StatsManager::getLevelKey(GJGameLevel* const& level) {
@@ -1498,6 +2104,7 @@ bool StatsManager::hasPlayedLevel() {
 ======================= */
 
 Result<> StatsManager::deleteLevelStats(std::string_view levelKey) {
+    GEODE_UNWRAP(flushPendingSaves());
     auto levelSaveFilePath = getSavesFolderPath() / std::string(levelKey);
 
     if (levelSaveFilePath.isDir()) {
@@ -1522,6 +2129,7 @@ Result<> StatsManager::deleteBackup(std::string_view levelKey, long long backupN
 }
 
 Result<> StatsManager::deleteAllSessions(std::string_view levelKey) {
+    GEODE_UNWRAP(flushPendingSaves());
     auto levelSaveFilePath = getSavesFolderPath() / std::string(levelKey) / StatsManager::SESSIONS_DIR_NAME;
 
     if (levelSaveFilePath.isDir()) {
@@ -1842,6 +2450,7 @@ Result<> StatsManager::reveretBackupSessions(std::string_view levelKey, long lon
     auto sessionDirPath = getSavesFolderPath() / std::string(levelKey) / StatsManager::SESSIONS_DIR_NAME;
 
     if (!bakupSessionDirPath.exists()) return Err("No sessions backup found!");
+    GEODE_UNWRAP(flushPendingSaves());
 
     if (sessionDirPath.exists()) {
         auto removeRes = asp::fs::removeDirAll(sessionDirPath);
@@ -1928,6 +2537,10 @@ Result<> StatsManager::convertV2SaveToV3(std::string_view levelKey) {
 
         if (setSession(v3Session, ownedLevelKey, v3Session.m_sessionStartDate, false).isErr()) return Err("Failed to write V3 session! session sd: {}", v3Session.m_sessionStartDate);
     }
+
+    auto flushResult = flushPendingSaves();
+    if (flushResult.isErr())
+        return Err("Failed to finish V3 save before removing V2 data: {}", flushResult.unwrapErr());
 
     auto removeV2PathRes = asp::fs::remove(v2Path);
     if (removeV2PathRes.isErr()) return Err("Failed to erase old data: {}", removeV2PathRes.unwrapErr());
@@ -2127,4 +2740,27 @@ void StatsManager::mergeMapsAdd(ComplexDeathMap& target, const ComplexDeathMap& 
     auto result = target.merge(source);
     if (result.isErr())
         log::error("Failed to merge death maps: {}", result.unwrapErr());
+}
+
+void StatsManager::mergeDeathMapsByMaximum(ComplexDeathMap& target, const ComplexDeathMap& source) {
+    for (const auto& [key, incoming] : source.m_records) {
+        auto [it, inserted] = target.m_records.try_emplace(key, incoming);
+        if (inserted)
+            continue;
+
+        auto& existing = it->second;
+        existing.m_deaths = std::max(existing.m_deaths, incoming.m_deaths);
+        for (const auto& occurrence : incoming.m_occurrences) {
+            auto alreadyPresent = std::any_of(
+                existing.m_occurrences.begin(),
+                existing.m_occurrences.end(),
+                [&occurrence](const ComplexDeathOccurrence& existingOccurrence) {
+                    return existingOccurrence.m_runStartTimestamp == occurrence.m_runStartTimestamp && existingOccurrence.m_runEndTimestamp == occurrence.m_runEndTimestamp && existingOccurrence.m_cheated == occurrence.m_cheated;
+                }
+            );
+            if (!alreadyPresent)
+                existing.m_occurrences.push_back(occurrence);
+        }
+        existing.m_deaths = std::max(existing.m_deaths, static_cast<uint64_t>(existing.m_occurrences.size()));
+    }
 }

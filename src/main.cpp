@@ -11,6 +11,9 @@ $execute {
 
     GameEvent(GameEventType::Exiting).listen([]() {
         StatsManager::isGameClosing = true;
+        auto flushResult = StatsManager::flushPendingSaves();
+        if (flushResult.isErr())
+            log::error("Failed to finish Death Tracker saves before shutdown: {}", flushResult.unwrapErr());
         return false;
     }).leak();
 

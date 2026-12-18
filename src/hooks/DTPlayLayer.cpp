@@ -192,12 +192,16 @@ void DTPlayLayer::startupPlaytime() {
     //log::info("startup playtime");
 }
 
-void DTPlayLayer::resetLevel() {
+void DTPlayLayer::resetSpeedhackTiming() {
     m_fields->m_realTimeHistory.clear();
     m_fields->m_gameTimeHistory.clear();
     m_fields->m_rollingRealSum = 0;
     m_fields->m_rollingGameSum = 0;
-    m_fields->m_speedhackCompare = std::nullopt;
+    m_fields->m_speedhackCompare.reset();
+}
+
+void DTPlayLayer::resetLevel() {
+    resetSpeedhackTiming();
 
     cutoutPlaytime();
 
@@ -243,11 +247,7 @@ void DTPlayLayer::resetLevel() {
 void DTPlayLayer::destroyPlayer(PlayerObject* player, GameObject* p1) {
     PlayLayer::destroyPlayer(player, p1);
 
-    m_fields->m_realTimeHistory.clear();
-    m_fields->m_gameTimeHistory.clear();
-    m_fields->m_rollingRealSum = 0;
-    m_fields->m_rollingGameSum = 0;
-    m_fields->m_speedhackCompare = std::nullopt;
+    resetSpeedhackTiming();
 
     if (!m_fields->m_disabledCheat)
         m_fields->m_disabledCheat = p1;
@@ -287,37 +287,19 @@ void DTPlayLayer::saveRun() {
 
     m_fields->m_currentRun.m_endTimestamp = static_cast<time_t>(StatsManager::getNowSeconds());
 
-    if (Settings::getQuickSaveEnabled()) {
-        if (!m_fields->m_currentRun.m_cheated && m_fields->m_currentRun.m_start == 0 && !m_isPracticeMode) {
-            StatsManager::logDeath(m_fields->m_currentRun.m_end);
-        }
-        else if (!m_fields->m_currentRun.m_cheated && !m_isPracticeMode && m_level->isPlatformer()) {
-            StatsManager::logDeath(m_fields->m_currentRun.m_end);
-        }
-        else {
-            StatsManager::logRun(m_fields->m_currentRun);
-        }
-
-        savePlaytime();
-        updateOverlaySessionData();
-        refreshOverlayLabels();
+    if (!m_fields->m_currentRun.m_cheated && m_fields->m_currentRun.m_start == 0 && !m_isPracticeMode) {
+        m_fields->m_fzeroToSave.push_back(m_fields->m_currentRun.m_end);
+        m_fields->m_fzeroEndTimestamps.push_back(m_fields->m_currentRun.m_endTimestamp.value());
+    }
+    else if (!m_fields->m_currentRun.m_cheated && !m_isPracticeMode && m_level->isPlatformer()) {
+        m_fields->m_fzeroToSave.push_back(m_fields->m_currentRun.m_end);
+        m_fields->m_fzeroEndTimestamps.push_back(m_fields->m_currentRun.m_endTimestamp.value());
     }
     else {
-        if (!m_fields->m_currentRun.m_cheated && m_fields->m_currentRun.m_start == 0 && !m_isPracticeMode) {
-            m_fields->m_fzeroToSave.push_back(m_fields->m_currentRun.m_end);
-            m_fields->m_fzeroEndTimestamps.push_back(m_fields->m_currentRun.m_endTimestamp.value());
-        }
-        else if (!m_fields->m_currentRun.m_cheated && !m_isPracticeMode && m_level->isPlatformer()) {
-            m_fields->m_fzeroToSave.push_back(m_fields->m_currentRun.m_end);
-            m_fields->m_fzeroEndTimestamps.push_back(m_fields->m_currentRun.m_endTimestamp.value());
-        }
-        else {
-            m_fields->m_runsToSave.push_back(m_fields->m_currentRun);
-        }
-
-        refreshOverlayLabels();
+        m_fields->m_runsToSave.push_back(m_fields->m_currentRun);
     }
 
+    refreshOverlayLabels();
 }
 
 void DTPlayLayer::levelComplete() {
@@ -374,6 +356,7 @@ void DTPlayLayer::removeAllCheckpoints() {
 void DTPlayLayer::resume() {
     // if remove pauses is on
     DTPlayLayer::cutoutPlaytime();
+    resetSpeedhackTiming();
     PlayLayer::resume();
 }
 
@@ -382,6 +365,7 @@ void DTPlayLayer::pauseGame(bool unfocused) {
     if (!m_fields->m_levelBeaten)
         DTPlayLayer::cutoutPlaytime();
 
+    resetSpeedhackTiming();
     m_fields->m_didJustPause = true;
     PlayLayer::pauseGame(unfocused);
     m_fields->m_didJustPause = false;
@@ -584,11 +568,7 @@ void DTPlayLayer::updateTimeWarp(float timeWarp) {
 
     m_fields->m_currentTimeWarp = timeWarp;
 
-    m_fields->m_realTimeHistory.clear();
-    m_fields->m_gameTimeHistory.clear();
-    m_fields->m_rollingRealSum = 0;
-    m_fields->m_rollingGameSum = 0;
-    m_fields->m_speedhackCompare.reset();
+    resetSpeedhackTiming();
 }
 
 void DTPlayLayer::savePlaytime() {

@@ -109,6 +109,7 @@ private:
     void discardPlaytime();
     void startupPlaytime();
     void savePlaytime();
+    void resetSpeedhackTiming();
 
     float getActualProgress();
     void saveRun();

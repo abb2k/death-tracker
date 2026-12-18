@@ -43,12 +43,6 @@
 			"default": "Exit game",
 			"one-of": ["Exit level", "Exit game"]
 		},
-		"quick-save": {
-			"name": "Quick Save",
-			"description": "Will save your deaths instantly when dying instead of when exiting the level, this can cause lag spikes for some people.",
-			"type": "bool",
-			"default": false
-		},
 		"safe-mode-v3": {
 			"name": "Safe Mode",
 			"description": "Will prevent ANY form of death tracking",
@@ -192,6 +186,12 @@
 			"description": "Adds the tracker button to the level complete screen.",
 			"type": "bool",
 			"default": true
+		},
+		"save-bar-visibility": {
+			"type": "bool",
+			"default": true,
+			"name": "Save Progress Visibility",
+			"description": "Toggle the visibility of the save progress bar"
 		},
 		"claim-dono":{
 			"name": "Claim Donation",
