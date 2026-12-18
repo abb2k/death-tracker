@@ -4629,7 +4629,7 @@ void DTLayer::CleanGetStats() {
             if (robtopBest > 0)
                 portedGeneral.m_newBests.insert(robtopBest);
 
-            auto robtopPlaytime = static_cast<uint64_t>(std::max(0, m_Level->m_totalPlayTime)) * 1000000000ULL;
+            uint64_t robtopPlaytime = static_cast<uint64_t>(std::max(0, m_Level->m_totalPlayTime)) * 1000000000ULL;
             portedGeneral.m_playtimeGeneral.m_playtimeF0 = std::max(
                 portedGeneral.m_playtimeGeneral.m_playtimeF0,
                 robtopPlaytime
