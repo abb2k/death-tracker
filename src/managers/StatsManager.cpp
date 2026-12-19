@@ -2499,6 +2499,7 @@ bool StatsManager::transferPlaytimeFromPT(geode::Result<LevelData, ErrorWithCode
 
     if (ptObj.isNull()) return true;
 
+    constexpr uint64_t nanosecondsPerSecond = 1000000000;
     uint64_t overallPT = 0;
 
     for (auto session : ptObj["sessions"]) {
@@ -2520,10 +2521,10 @@ bool StatsManager::transferPlaytimeFromPT(geode::Result<LevelData, ErrorWithCode
                 if (endT.unwrap() <= startT.unwrap())
                     continue;
                 auto duration = static_cast<uint64_t>(endT.unwrap()) - static_cast<uint64_t>(startT.unwrap());
-                auto maxDuration = std::numeric_limits<uint64_t>::max() / 1000000000ULL;
+                auto maxDuration = std::numeric_limits<uint64_t>::max() / nanosecondsPerSecond;
                 duration = std::min(duration, maxDuration);
                 auto& playtime = realSess.m_data.m_playtimeGeneral.m_playtimeF0;
-                auto durationNanoseconds = duration * 1000000000ULL;
+                auto durationNanoseconds = duration * nanosecondsPerSecond;
                 playtime += std::min(durationNanoseconds, std::numeric_limits<uint64_t>::max() - playtime);
 
                 break;
@@ -2547,7 +2548,7 @@ bool StatsManager::transferPlaytimeFromPT(geode::Result<LevelData, ErrorWithCode
             auto duration = static_cast<uint64_t>(endT.unwrap()) - static_cast<uint64_t>(startT.unwrap());
             overallPT += std::min(
                 duration,
-                std::numeric_limits<uint64_t>::max() / 1000000000ULL - overallPT
+                std::numeric_limits<uint64_t>::max() / nanosecondsPerSecond - overallPT
             );
         }
     }
@@ -2561,7 +2562,7 @@ bool StatsManager::transferPlaytimeFromPT(geode::Result<LevelData, ErrorWithCode
         if (stats.m_from0.isOk()) {
             auto& f0 = stats.m_from0.unwrap();
             auto& playtime = f0.m_playtimeGeneral.m_playtimeF0;
-            auto overallNanoseconds = overallPT * 1000000000ULL;
+            auto overallNanoseconds = overallPT * nanosecondsPerSecond;
             playtime += std::min(overallNanoseconds, std::numeric_limits<uint64_t>::max() - playtime);
 
             (void)StatsManager::setGeneral(f0, stats.m_levelKey);
