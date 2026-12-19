@@ -153,6 +153,13 @@ void Save::setDidInitDefaultOverlayLabels(const bool& b) {
     Mod::get()->setSavedValue("didInitDefaultOverlayLabels", b);
 }
 
+bool Save::getDidMigrateBestRunsOverlayLabel() {
+    return Mod::get()->getSavedValue<bool>("didMigrateBestRunsOverlayLabel");
+}
+void Save::setDidMigrateBestRunsOverlayLabel(const bool& b) {
+    Mod::get()->setSavedValue("didMigrateBestRunsOverlayLabel", b);
+}
+
 DTLayoutV3 Save::getDefaultLayout() {
     return DTLayoutV3{
         .m_columns = std::vector<DTColumnInfo>{
@@ -547,7 +554,7 @@ OverlayLabelSettings Save::getDefaultOverlayLabels() {
             },
             OverlayLabel{
                 .m_labelName = "best runs",
-                .m_text = "Best Runs Today: {(d)3b}",
+                .m_text = "Best Runs Today: {(d)3bc}",
                 .m_order = 1,
                 .m_enabled = false
             }

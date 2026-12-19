@@ -8,6 +8,7 @@
 
 #include <utils/RichTextKeys.hpp>
 #include <nodes/DTLayer.hpp>
+#include <hooks/DTPlayLayer.hpp>
 #include <nodes/Tutorial/TutorialButton.hpp>
 #include <nodes/Tutorial/DTTutorialLayer.hpp>
 
@@ -1096,7 +1097,12 @@ Result<GeneralData> LabelEditLayer::getDeathsData(char scope) {
     return Ok(data);
 }
 
-std::string LabelEditLayer::formatDeaths(const GeneralData& data, const std::array<std::optional<std::string>, 9>& groups, std::string_view expression) {
+std::string LabelEditLayer::formatDeaths(
+    const GeneralData& data,
+    const std::array<std::optional<std::string>, 9>& groups,
+    std::string_view expression,
+    std::optional<double> currentRunStartPercent
+) {
     std::map<int, uint64_t> deathsByPercent;
 
     auto sumDeaths = [&](const ComplexDeathMap& deathMap) {
@@ -1124,11 +1130,23 @@ std::string LabelEditLayer::formatDeaths(const GeneralData& data, const std::arr
         auto count = countRes.unwrap();
         
         std::optional<ComplexPercent> startPercent;
+        bool matchWholeStartPercent = false;
         if (groups[7] && !groups[7]->empty()) {
-            auto startPercentRes = utils::numFromString<double>(*groups[7]);
-            if (startPercentRes.isErr())
-                return "Invalid start percent";
-            auto parsedStartPercent = ComplexPercent::fromPercent(startPercentRes.unwrap());
+            double startPercentValue;
+            if (*groups[7] == "c") {
+                if (!currentRunStartPercent)
+                    return "[None]";
+                startPercentValue = currentRunStartPercent.value();
+            }
+            else {
+                auto startPercentRes = utils::numFromString<double>(*groups[7]);
+                if (startPercentRes.isErr())
+                    return "Invalid start percent";
+                startPercentValue = startPercentRes.unwrap();
+                matchWholeStartPercent = groups[7]->find('.') == std::string::npos;
+            }
+
+            auto parsedStartPercent = ComplexPercent::fromPercent(startPercentValue);
             if (parsedStartPercent.isErr())
                 return "Invalid start percent";
             startPercent = parsedStartPercent.unwrap();
@@ -1137,11 +1155,20 @@ std::string LabelEditLayer::formatDeaths(const GeneralData& data, const std::arr
         std::vector<std::pair<Run, uint64_t>> bestRuns;
         std::map<int64_t, uint64_t> bestRunsByWholePercent;
         auto showDecimals = groups[8].has_value();
+        auto fromStart = !startPercent || (groups[7] && *groups[7] == "c" && startPercent->m_units == 0);
         auto filteredRuns = data.m_runs.filterCheatedRuns();
-        const auto& runData = startPercent ? filteredRuns.m_records : data.m_deaths.m_records;
+        const auto& runData = fromStart ? data.m_deaths.m_records : filteredRuns.m_records;
         for (const auto& entry : runData) {
             auto& death = entry.second;
-            bool matchesStart = startPercent ? death.m_runStartPercent.has_value() && death.m_runStartPercent->m_units == startPercent->m_units : !death.m_runStartPercent.has_value();
+            bool matchesStart = false;
+            if (fromStart) {
+                matchesStart = !death.m_runStartPercent.has_value();
+            }
+            else if (death.m_runStartPercent.has_value()) {
+                matchesStart = matchWholeStartPercent
+                    ? static_cast<int64_t>(std::floor(death.m_runStartPercent->asPercent())) == static_cast<int64_t>(std::floor(startPercent->asPercent()))
+                    : death.m_runStartPercent->m_units == startPercent->m_units;
+            }
             if (matchesStart) {
                 Run run{
                     death.m_runStartPercent ? std::optional<double>(death.m_runStartPercent->asPercent()) : std::nullopt,
@@ -1162,7 +1189,7 @@ std::string LabelEditLayer::formatDeaths(const GeneralData& data, const std::arr
         }
 
         if (!showDecimals) {
-            auto wholeStart = startPercent
+            auto wholeStart = !fromStart
                 ? std::optional<double>(std::floor(startPercent->asPercent()))
                 : std::nullopt;
             for (const auto& [wholePercent, count] : bestRunsByWholePercent) {
@@ -1238,12 +1265,25 @@ std::string LabelEditLayer::formatDeaths(const GeneralData& data, const std::arr
 }
 
 std::string LabelEditLayer::expandDeaths(std::string_view textView) {
-    return expandDeaths(textView, [](char scope) {
-        return getDeathsData(scope);
-    });
+    auto playLayer = PlayLayer::get();
+    std::optional<double> currentRunStartPercent;
+    if (playLayer)
+        currentRunStartPercent = static_cast<DTPlayLayer*>(playLayer)->m_fields->m_currentRun.m_start;
+
+    return expandDeaths(
+        textView,
+        [](char scope) {
+            return getDeathsData(scope);
+        },
+        currentRunStartPercent
+    );
 }
 
-std::string LabelEditLayer::expandDeaths(std::string_view textView, const std::function<Result<GeneralData>(char)>& dataProvider) {
+std::string LabelEditLayer::expandDeaths(
+    std::string_view textView,
+    const std::function<Result<GeneralData>(char)>& dataProvider,
+    std::optional<double> currentRunStartPercent
+) {
     auto text = std::string(textView);
     std::map<char, std::optional<GeneralData>> dataByScope;
     auto getData = [&](char scope) -> const std::optional<GeneralData>& {
@@ -1314,7 +1354,7 @@ std::string LabelEditLayer::expandDeaths(std::string_view textView, const std::f
 
     expandedCurrentDeathCount.append(textStart, text.cend());
 
-    std::regex queryPattern(R"(\{\(([sgd])\)(?:>=?(\d+)|<(\d+)|(\d+)-(\d+)|(\d+)b(\d+(?:\.\d+)?)?(d)?)\})");
+    std::regex queryPattern(R"(\{\(([sgd])\)(?:>=?(\d+)|<(\d+)|(\d+)-(\d+)|(\d+)b(c|\d+(?:\.\d+)?)?(d)?)\})");
 
     std::string expanded;
     textStart = expandedCurrentDeathCount.cbegin();
@@ -1334,7 +1374,7 @@ std::string LabelEditLayer::expandDeaths(std::string_view textView, const std::f
                 groups[i] = match[i].str();
             }
 
-            expanded += formatDeaths(data.value(), groups, groups[0].value());
+            expanded += formatDeaths(data.value(), groups, groups[0].value(), currentRunStartPercent);
         }
         else {
             expanded += "[None]";

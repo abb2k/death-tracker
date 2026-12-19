@@ -190,7 +190,7 @@ void DTLevelSpecificSettingsLayer::switchPage(CCObject* sender) {
     if (m_currentPage != nullptr)
         m_currentPage->onClosed();
 
-    bool egg = CCRANDOM_0_1() < .002f && m_manPage && m_canMan;
+    bool egg = random::generate(0.f, 1.f) < .002f && m_manPage && m_canMan;
 
     if (!egg)
         m_currentPage = m_pages[sender];

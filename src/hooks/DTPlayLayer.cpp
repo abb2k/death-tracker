@@ -242,6 +242,8 @@ void DTPlayLayer::resetLevel() {
     m_fields->m_nolcip = false;
     m_fields->m_speedhack = false;
     m_fields->m_disabledCheat = nullptr;
+
+    refreshOverlayLabels();
 }
 
 void DTPlayLayer::destroyPlayer(PlayerObject* player, GameObject* p1) {
@@ -482,6 +484,7 @@ void DTPlayLayer::startGame() {
     m_fields->m_didGameStartThisFrame = true;
 
     startupPlaytime();
+    refreshOverlayLabels();
 }
 
 void DTPlayLayer::playEndAnimationToPos(CCPoint position) {
@@ -784,9 +787,13 @@ void DTPlayLayer::refreshOverlayLabels() {
         if (!label.m_enabled || !label.isOverlayLabelVisibleOnLevel(m_level)) continue;
 
         auto overlayLabel = RichTextArea::create(
-            LabelEditLayer::expandDeaths(label.m_text, [this](char scope) {
-                return getOverlayDeathsData(scope);
-            }),
+            LabelEditLayer::expandDeaths(
+                label.m_text,
+                [this](char scope) {
+                    return getOverlayDeathsData(scope);
+                },
+                m_fields->m_currentRun.m_start
+            ),
             labelSettings.m_font,
             labelSettings.m_size
         );

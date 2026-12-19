@@ -12,7 +12,11 @@ class LabelEditLayer : public Popup {
 public:
     static LabelEditLayer* create();
     static std::string expandDeaths(std::string_view text);
-    static std::string expandDeaths(std::string_view text, const std::function<Result<GeneralData>(char)>& dataProvider);
+    static std::string expandDeaths(
+        std::string_view text,
+        const std::function<Result<GeneralData>(char)>& dataProvider,
+        std::optional<double> currentRunStartPercent = std::nullopt
+    );
 
     static Anchor invertAnchor(Anchor anchor);
     static CCPoint anchorPoint(Anchor anchor);
@@ -93,7 +97,12 @@ private:
     static constexpr float m_OFFSET_SLIDER_MIN = 0.f;
     static constexpr float m_OFFSET_SLIDER_MAX = 20.f;
 
-    static std::string formatDeaths(const GeneralData& data, const std::array<std::optional<std::string>, 9>& groups, std::string_view expression);
+    static std::string formatDeaths(
+        const GeneralData& data,
+        const std::array<std::optional<std::string>, 9>& groups,
+        std::string_view expression,
+        std::optional<double> currentRunStartPercent
+    );
     static Result<GeneralData> getDeathsData(char scope);
 
     CCMenuItemSpriteExtra* m_richTextBtn = nullptr;

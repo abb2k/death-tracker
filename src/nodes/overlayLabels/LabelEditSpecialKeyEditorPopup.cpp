@@ -1,5 +1,6 @@
 #include "LabelEditSpecialKeyEditorPopup.hpp"
 
+#include <types/DTTypes.hpp>
 #include <nodes/Tutorial/TutorialButton.hpp>
 #include <nodes/Tutorial/DTTutorialLayer.hpp>
 #include <nodes/general/FloatingList.hpp>
@@ -160,7 +161,7 @@ bool LabelEditSpecialKeyEditorPopup::init(Function<void(const std::string&)> cal
                 tutorial->appendDialogue("For best runs. you need to enter a <cy>\"Top X runs\"</c> on the left", TutorialCharacterFace::TCFNormal, {255, 255, 255})
                     ->joinHighlight(m_firstValue)
                     ->joinTransform(TutorialBoxPlacement::TBPTop, .75f)
-                    ->appendDialogue("And the <cy>starting percent</c> of those top runs on the right", TutorialCharacterFace::TCFNormal, {255, 255, 255})
+                    ->appendDialogue("And the <cy>starting percent</c> of those top runs on the right. Enter <cd>c</c> to use your current run start", TutorialCharacterFace::TCFNormal, {255, 255, 255})
                     ->joinHighlight(m_secondValue)
                     ->appendDialogue("And it will display your top X runs accordingly!", TutorialCharacterFace::TCFHappy, {255, 255, 255})
                     ->appendDialogue("You can include or disclude decimals if you want", TutorialCharacterFace::TCFNormalTilted, {255, 255, 255})
@@ -220,7 +221,7 @@ void LabelEditSpecialKeyEditorPopup::onOperatorClick(CCObject*) {
 
 void LabelEditSpecialKeyEditorPopup::updateControls() {
 
-    m_secondValue->setCommonFilter(m_keyType == 1 ? CommonFilter::Float : CommonFilter::Uint);
+    m_secondValue->setCommonFilter(m_keyType == 1 ? CommonFilter::Any : CommonFilter::Uint);
 
     auto keyTypeSprite = ButtonSprite::create(m_keyTypeList->getItemForID(m_keyType).value_or(FloatingListItem{}).m_text.c_str());
     keyTypeSprite->setScale(.55f);
@@ -270,7 +271,7 @@ void LabelEditSpecialKeyEditorPopup::updateControls() {
 
     if (m_keyType == 1) {
         m_firstValue->setPlaceholder("Count");
-        m_secondValue->setPlaceholder("Start %");
+        m_secondValue->setPlaceholder("Start % / c");
         m_firstValue->setPosition({m_size.width / 3, 48});
         m_secondValue->setPosition({m_size.width * 2 / 3, 48});
     }
@@ -291,6 +292,14 @@ void LabelEditSpecialKeyEditorPopup::onCreateKey(CCObject* sender) {
     if (m_keyType != 2 && (m_firstValue->getString().empty() || (m_keyType == 0 && m_operator == 3 && m_secondValue->getString().empty()))) {
         FLAlertLayer::create("Could not create key", "Fill the values to create a key", "OK")->show();
         return;
+    }
+
+    if (m_keyType == 1 && !m_secondValue->getString().empty() && m_secondValue->getString() != "c") {
+        auto startPercent = utils::numFromString<double>(m_secondValue->getString());
+        if (startPercent.isErr() || ComplexPercent::fromPercent(startPercent.unwrap()).isErr()) {
+            FLAlertLayer::create("Could not create key", "Start percent must be a valid number or c.", "OK")->show();
+            return;
+        }
     }
 
     std::string scope;

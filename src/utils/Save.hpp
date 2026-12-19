@@ -63,6 +63,9 @@ public:
     static bool getDidInitDefaultOverlayLabels();
     static void setDidInitDefaultOverlayLabels(const bool& b);
 
+    static bool getDidMigrateBestRunsOverlayLabel();
+    static void setDidMigrateBestRunsOverlayLabel(const bool& b);
+
     static DTLayoutV3 getDefaultLayout();
     static CustomizationData getDefaultNewBestCustomizations();
     static CustomizationData getDefaultSessionBestCustomizations();

@@ -1,6 +1,12 @@
 # Changelog
 
-## v3.1.5
+## v3.1.5-beta.2
+- fixed duplicating attempts due to death tracker sync (hopefully)
+- added the 'c' start percent option to best runs on overlay labels to display best runs from current played startpos
+- fixed a launch bug on some devices (hopefully let me know)
+- attempted to fix an issue with adding/removing deaths inn the modify page
+
+## v3.1.5-beta.1
 - fixed outdated attempt counts in the link menu for older saves
 - added the option to use the robtop death tracker buttons
 - fixed donor particles not disappearing on android

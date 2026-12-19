@@ -2990,9 +2990,11 @@ void DTLayer::modifyRun(double startPer, int amount, std::optional<int> sessionN
 
         std::optional<Session> session = std::nullopt;
         std::string keyToUse;
+        long long sessionTimeToUse = 0;
 
         std::optional<Session> firstOKSess = std::nullopt;
         std::string firstOKSessLvlKey;
+        long long firstOKSessTime = 0;
 
         for (const auto& [SDate, lvlKey] : it->second.m_group)
         {
@@ -3005,12 +3007,14 @@ void DTLayer::modifyRun(double startPer, int amount, std::optional<int> sessionN
                 if (!firstOKSess.has_value()) {
                     firstOKSess = currSess;
                     firstOKSessLvlKey = lvlKey;
+                    firstOKSessTime = SDate;
                 }
 
                 if (!currSess.m_data.m_deaths.contains(startPer, std::nullopt)) continue;
 
                 session = currSess;
                 keyToUse = lvlKey;
+                sessionTimeToUse = SDate;
 
                 break;
             }
@@ -3019,6 +3023,7 @@ void DTLayer::modifyRun(double startPer, int amount, std::optional<int> sessionN
         if (!session.has_value()) {
             session = firstOKSess;
             keyToUse = firstOKSessLvlKey;
+            sessionTimeToUse = firstOKSessTime;
         }
         
         if (!session.has_value()) return;
@@ -3026,7 +3031,7 @@ void DTLayer::modifyRun(double startPer, int amount, std::optional<int> sessionN
         if (!processRun(session.value().m_data.m_deaths)) return;
 
         session.value().m_dataIsOverride = true;
-        auto setSessionRes = StatsManager::setSession(session.value(), keyToUse, it->first, false);
+        auto setSessionRes = StatsManager::setSession(session.value(), keyToUse, sessionTimeToUse, false);
         if (setSessionRes.isErr()) log::error("{}", setSessionRes.unwrapErr());
     }
     else {
@@ -3069,9 +3074,11 @@ void DTLayer::modifyRun(double startPer, double endPer, int amount, std::optiona
 
         std::optional<Session> session = std::nullopt;
         std::string keyToUse;
+        long long sessionTimeToUse = 0;
 
         std::optional<Session> firstOKSess = std::nullopt;
         std::string firstOKSessLvlKey;
+        long long firstOKSessTime = 0;
 
         for (const auto& [SDate, lvlKey] : it->second.m_group)
         {
@@ -3084,12 +3091,14 @@ void DTLayer::modifyRun(double startPer, double endPer, int amount, std::optiona
                 if (!firstOKSess.has_value()) {
                     firstOKSess = currSess;
                     firstOKSessLvlKey = lvlKey;
+                    firstOKSessTime = SDate;
                 }
 
                 if (!currSess.m_data.m_runs.contains(endPer, startPer)) continue;
 
                 session = currSess;
                 keyToUse = lvlKey;
+                sessionTimeToUse = SDate;
 
                 break;
             }
@@ -3098,6 +3107,7 @@ void DTLayer::modifyRun(double startPer, double endPer, int amount, std::optiona
         if (!session.has_value()) {
             session = firstOKSess;
             keyToUse = firstOKSessLvlKey;
+            sessionTimeToUse = firstOKSessTime;
         }
         
         if (!session.has_value()) return;
@@ -3105,7 +3115,7 @@ void DTLayer::modifyRun(double startPer, double endPer, int amount, std::optiona
         if (!processRun(session.value().m_data.m_runs)) return;
 
         session.value().m_dataIsOverride = true;
-        auto setSessionRes = StatsManager::setSession(session.value(), keyToUse, it->first, false);
+        auto setSessionRes = StatsManager::setSession(session.value(), keyToUse, sessionTimeToUse, false);
         if (setSessionRes.isErr()) log::error("{}", setSessionRes.unwrapErr());
     }
     else {
@@ -3166,9 +3176,11 @@ void DTLayer::modifyNewBest(double percent, bool makeTrue, std::optional<int> se
 
         std::optional<Session> session = std::nullopt;
         std::string keyToUse;
+        long long sessionTimeToUse = 0;
 
         std::optional<Session> firstOKSess = std::nullopt;
         std::string firstOKSessLvlKey;
+        long long firstOKSessTime = 0;
 
         for (const auto& [SDate, lvlKey] : it->second.m_group)
         {
@@ -3181,12 +3193,14 @@ void DTLayer::modifyNewBest(double percent, bool makeTrue, std::optional<int> se
                 if (!firstOKSess.has_value()) {
                     firstOKSess = currSess;
                     firstOKSessLvlKey = lvlKey;
+                    firstOKSessTime = SDate;
                 }
 
                 if (!currSess.m_data.m_newBests.contains(percent)) continue;
 
                 session = currSess;
                 keyToUse = lvlKey;
+                sessionTimeToUse = SDate;
 
                 break;
             }
@@ -3195,6 +3209,7 @@ void DTLayer::modifyNewBest(double percent, bool makeTrue, std::optional<int> se
         if (!session.has_value()) {
             session = firstOKSess;
             keyToUse = firstOKSessLvlKey;
+            sessionTimeToUse = firstOKSessTime;
         }
         
         if (!session.has_value()) return;
@@ -3202,7 +3217,7 @@ void DTLayer::modifyNewBest(double percent, bool makeTrue, std::optional<int> se
         processBest(session.value().m_data.m_newBests);
 
         session.value().m_dataIsOverride = true;
-        auto setSessionRes = StatsManager::setSession(session.value(), keyToUse, it->first, false);
+        auto setSessionRes = StatsManager::setSession(session.value(), keyToUse, sessionTimeToUse, false);
         if (setSessionRes.isErr()) log::error("{}", setSessionRes.unwrapErr());
     }
     else {
@@ -4607,19 +4622,58 @@ void DTLayer::CleanGetStats() {
         auto runsResult = parseRobtopDeaths(m_Level->m_startPosDeathCounts, true);
         if ((stats.m_from0.isOk() || stats.m_from0.unwrapErr().m_code == 1)
             && deathsResult.isOk() && runsResult.isOk()) {
-            auto reconcileRobtopDeaths = [](ComplexDeathMap& target, ComplexDeathMap const& robtop) {
+            auto reconcileRobtopDeaths = [](ComplexDeathMap& target, ComplexDeathMap const& robtop) -> Result<> {
+                constexpr auto integerPercent = [](ComplexPercent::Units units) {
+                    return static_cast<int64_t>(std::floor(
+                        static_cast<double>(units) / ComplexPercent::unitsPerPercent
+                    ));
+                };
+
                 for (auto const& [key, robtopDeath] : robtop.m_records) {
-                    auto [it, inserted] = target.m_records.try_emplace(key, robtopDeath);
-                    if (!inserted) {
-                        it->second.m_deaths = std::max(it->second.m_deaths, robtopDeath.m_deaths);
+                    auto robtopEnd = integerPercent(key.first);
+                    auto robtopStart = key.second.has_value()
+                        ? std::optional<int64_t>(integerPercent(key.second.value()))
+                        : std::nullopt;
+                    uint64_t existingCount = 0;
+
+                    for (auto const& [targetKey, targetDeath] : target.m_records) {
+                        auto targetStart = targetKey.second.has_value()
+                            ? std::optional<int64_t>(integerPercent(targetKey.second.value()))
+                            : std::nullopt;
+                        if (integerPercent(targetKey.first) != robtopEnd || targetStart != robtopStart)
+                            continue;
+
+                        existingCount += std::min(
+                            targetDeath.m_deaths,
+                            std::numeric_limits<uint64_t>::max() - existingCount
+                        );
                     }
+
+                    if (existingCount >= robtopDeath.m_deaths)
+                        continue;
+
+                    auto missingDeath = robtopDeath;
+                    missingDeath.m_deaths -= existingCount;
+                    GEODE_UNWRAP(target.insert(std::move(missingDeath)));
                 }
+
+                return Ok();
             };
 
             auto robtopDeaths = deathsResult.unwrap();
             auto robtopRuns = runsResult.unwrap();
-            reconcileRobtopDeaths(portedGeneral.m_deaths, robtopDeaths);
-            reconcileRobtopDeaths(portedGeneral.m_runs, robtopRuns);
+            auto deathsReconcileResult = reconcileRobtopDeaths(portedGeneral.m_deaths, robtopDeaths);
+            auto runsReconcileResult = reconcileRobtopDeaths(portedGeneral.m_runs, robtopRuns);
+            if (deathsReconcileResult.isErr() || runsReconcileResult.isErr()) {
+                auto error = deathsReconcileResult.isErr()
+                    ? deathsReconcileResult.unwrapErr()
+                    : runsReconcileResult.unwrapErr();
+                Notification::create(
+                    fmt::format("Failed to reconcile RobTop death data! {}", error),
+                    NotificationIcon::Error
+                )->show();
+                return;
+            }
 
             double robtopBest = 0;
             for (auto const& [key, death] : robtopDeaths.m_records) {
@@ -4630,10 +4684,25 @@ void DTLayer::CleanGetStats() {
                 portedGeneral.m_newBests.insert(robtopBest);
 
             uint64_t robtopPlaytime = static_cast<uint64_t>(std::max(0, m_Level->m_totalPlayTime)) * 1000000000ULL;
-            portedGeneral.m_playtimeGeneral.m_playtimeF0 = std::max(
-                portedGeneral.m_playtimeGeneral.m_playtimeF0,
-                robtopPlaytime
-            );
+            uint64_t modPlaytime = 0;
+            auto addModPlaytime = [&modPlaytime](uint64_t playtime) {
+                modPlaytime += std::min(playtime, std::numeric_limits<uint64_t>::max() - modPlaytime);
+            };
+            addModPlaytime(portedGeneral.m_playtimeGeneral.m_playtimeF0);
+            addModPlaytime(portedGeneral.m_playtimeGeneral.m_playtimeRuns);
+            addModPlaytime(portedGeneral.m_playtimePaused.m_playtimeF0);
+            addModPlaytime(portedGeneral.m_playtimePaused.m_playtimeRuns);
+            addModPlaytime(portedGeneral.m_playtimeDead.m_playtimeF0);
+            addModPlaytime(portedGeneral.m_playtimeDead.m_playtimeRuns);
+
+            if (robtopPlaytime > modPlaytime) {
+                auto& fromZeroPlaytime = portedGeneral.m_playtimeGeneral.m_playtimeF0;
+                auto missingPlaytime = robtopPlaytime - modPlaytime;
+                fromZeroPlaytime += std::min(
+                    missingPlaytime,
+                    std::numeric_limits<uint64_t>::max() - fromZeroPlaytime
+                );
+            }
 
             auto generalSaveResult = StatsManager::setGeneral(portedGeneral, stats.m_levelKey);
             if (generalSaveResult.isOk()) {
