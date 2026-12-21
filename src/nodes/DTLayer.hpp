@@ -100,9 +100,9 @@ public:
     int getCurrentSelectedSession();
     void onSessionSelected(int sessionNum, bool updateContent);
 
-    void modifyRun(double startPer, int amount, std::optional<int> sessionNumber);
-    void modifyRun(double startPer, double endPer, int amount, std::optional<int> sessionNumber);
-    void modifyNewBest(double percent, bool makeTrue, std::optional<int> sessionNumber);
+    void modifyRun(double startPer, int amount, std::optional<int> sessionNumber, uint8_t decimalDepth = 0);
+    void modifyRun(double startPer, double endPer, int amount, std::optional<int> sessionNumber, uint8_t startDecimalDepth = 0, uint8_t endDecimalDepth = 0);
+    void modifyNewBest(double percent, bool makeTrue, std::optional<int> sessionNumber, uint8_t decimalDepth = 0);
 
     bool DeleteSave();
 

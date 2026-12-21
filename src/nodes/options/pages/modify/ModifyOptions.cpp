@@ -23,6 +23,15 @@ ModifyOptions* ModifyOptions::create(CCSize size) {
     return nullptr;
 }
 
+uint8_t ModifyOptions::decimalDepthForInput(const std::string& value) {
+    auto decimalPoint = value.find('.');
+    if (decimalPoint == std::string::npos)
+        return 0;
+
+    auto decimalDepth = value.size() - decimalPoint - 1;
+    return static_cast<uint8_t>(std::min<size_t>(decimalDepth, ComplexPercent::maxDecimalDepth));
+}
+
 bool ModifyOptions::setup() {
     this->setEnabled(false);
     this->setOpacity(0);
@@ -254,7 +263,14 @@ bool ModifyOptions::setup() {
             sessionNum = m_sessionSelector->getCurrentCount();
         }
 
-        DTLayer::get()->modifyRun(m_currentStartRunToAdd, m_currentEndRunToAdd, m_currRunsAmount * (isPlus ? 1 : -1), sessionNum);
+        DTLayer::get()->modifyRun(
+            m_currentStartRunToAdd,
+            m_currentEndRunToAdd,
+            m_currRunsAmount * (isPlus ? 1 : -1),
+            sessionNum,
+            m_currentStartRunDecimalDepth,
+            m_currentEndRunDecimalDepth
+        );
         
         if (sessionNum == std::nullopt) DTLayer::get()->m_specialStrings["runs"]->updateContent();
         else DTLayer::get()->m_specialStrings["sruns"]->updateContent();
@@ -280,12 +296,15 @@ bool ModifyOptions::setup() {
 
     m_addRunStartInput->setCallback([&](std::string const& newstr) {
         if (newstr.contains("-") && m_addRunStartInput->isFocused()) {
+            auto startValue = newstr.substr(0, newstr.find("-"));
             m_addRunStartInput->unfocus();
             m_addRunEndInput->focus();
+            m_currentEndRunDecimalDepth = 0;
             m_addRunEndInput->setString("");
             m_addRunSeperator->setColor({ 0, 255, 0 });
             m_addRunSeperator->runAction(CCTintTo::create(.5f, 255, 255, 255));
-            m_addRunStartInput->setString(newstr.substr(0, newstr.find("-")));
+            m_currentStartRunDecimalDepth = decimalDepthForInput(startValue);
+            m_addRunStartInput->setString(startValue);
             return;
         }
 
@@ -296,7 +315,11 @@ bool ModifyOptions::setup() {
 
         if (numStart > 100) {
             numStart = 100;
+            m_currentStartRunDecimalDepth = 0;
             m_addRunStartInput->setString("100");
+        }
+        else {
+            m_currentStartRunDecimalDepth = decimalDepthForInput(newstr);
         }
 
         m_currentStartRunToAdd = numStart;
@@ -304,12 +327,15 @@ bool ModifyOptions::setup() {
 
     m_addRunEndInput->setCallback([&](auto newstr) {
         if (newstr.contains("-") && m_addRunEndInput->isFocused()) {
+            auto endValue = newstr.substr(0, newstr.find("-"));
             m_addRunEndInput->unfocus();
             m_addRunStartInput->focus();
+            m_currentStartRunDecimalDepth = 0;
             m_addRunStartInput->setString("");
             m_addRunSeperator->setColor({ 0, 255, 0 });
             m_addRunSeperator->runAction(CCTintTo::create(.5f, 255, 255, 255));
-            m_addRunEndInput->setString(newstr.substr(0, newstr.find("-")));
+            m_currentEndRunDecimalDepth = decimalDepthForInput(endValue);
+            m_addRunEndInput->setString(endValue);
             return;
         }
 
@@ -320,7 +346,11 @@ bool ModifyOptions::setup() {
 
         if (numEnd > 100) {
             numEnd = 100;
+            m_currentEndRunDecimalDepth = 0;
             m_addRunEndInput->setString("100");
+        }
+        else {
+            m_currentEndRunDecimalDepth = decimalDepthForInput(newstr);
         }
 
         m_currentEndRunToAdd = numEnd;
@@ -394,7 +424,12 @@ bool ModifyOptions::setup() {
             sessionNum = m_sessionSelector->getCurrentCount();
         }
 
-        DTLayer::get()->modifyRun(m_currentF0ToAdd, m_currF0Amount * (isPlus ? 1 : -1), sessionNum);
+        DTLayer::get()->modifyRun(
+            m_currentF0ToAdd,
+            m_currF0Amount * (isPlus ? 1 : -1),
+            sessionNum,
+            m_currentF0DecimalDepth
+        );
         
         if (sessionNum == std::nullopt) DTLayer::get()->m_specialStrings["general"]->updateContent();
         else DTLayer::get()->m_specialStrings["s0"]->updateContent();
@@ -409,7 +444,11 @@ bool ModifyOptions::setup() {
 
         if (num > 100) {
             num = 100;
+            m_currentF0DecimalDepth = 0;
             m_addPercentInput->setString("100");
+        }
+        else {
+            m_currentF0DecimalDepth = decimalDepthForInput(newstr);
         }
 
         m_currentF0ToAdd = num;
@@ -498,7 +537,11 @@ bool ModifyOptions::setup() {
 
         if (num > 100) {
             num = 100;
+            m_currentNBDecimalDepth = 0;
             m_addNewBestInput->setString("100");
+        }
+        else {
+            m_currentNBDecimalDepth = decimalDepthForInput(newstr);
         }
 
         m_currentNBToAdd = num;
@@ -850,7 +893,7 @@ void ModifyOptions::removeNB(CCObject*) {
     if (m_sessLvlSwitcher->getCurrentOptionIndex() == 1)
         sessionNum = m_sessionSelector->getCurrentCount();
 
-    DTLayer::get()->modifyNewBest(m_currentNBToAdd, false, sessionNum);
+    DTLayer::get()->modifyNewBest(m_currentNBToAdd, false, sessionNum, m_currentNBDecimalDepth);
 
     if (sessionNum == std::nullopt) DTLayer::get()->m_specialStrings["general"]->updateContent();
     else DTLayer::get()->m_specialStrings["s0"]->updateContent();
@@ -860,7 +903,7 @@ void ModifyOptions::addNB(CCObject*) {
     if (m_sessLvlSwitcher->getCurrentOptionIndex() == 1)
         sessionNum = m_sessionSelector->getCurrentCount();
 
-    DTLayer::get()->modifyNewBest(m_currentNBToAdd, true, sessionNum);
+    DTLayer::get()->modifyNewBest(m_currentNBToAdd, true, sessionNum, m_currentNBDecimalDepth);
 
     if (sessionNum == std::nullopt) DTLayer::get()->m_specialStrings["general"]->updateContent();
     else DTLayer::get()->m_specialStrings["s0"]->updateContent();

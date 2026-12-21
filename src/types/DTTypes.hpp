@@ -68,6 +68,7 @@ struct ComplexPercent {
     static Result<ComplexPercent> fromPercent(double percent);
     double asPercent() const;
     bool isValid() const;
+    bool matchesPrefix(const ComplexPercent& requested, uint8_t decimalDepth) const;
 };
 
 struct ComplexDeathOccurrence {
@@ -112,9 +113,10 @@ struct ComplexDeathMap {
     Result<ComplexDeathSummary> getComplexDeath(double percent, uint8_t decimalDepth = ComplexPercent::maxDecimalDepth) const;
     Result<ComplexDeathSummary> getComplexDeath(int percent) const;
 
-    bool adjust(double endPercent, std::optional<double> startPercent, int amount);
+    bool adjust(double endPercent, std::optional<double> startPercent, int amount, uint8_t endDecimalDepth = 0, uint8_t startDecimalDepth = 0);
     bool contains(const std::string& legacyKey) const;
     bool contains(double endPercent, std::optional<double> startPercent) const;
+    bool containsForModification(double endPercent, std::optional<double> startPercent, uint8_t endDecimalDepth = 0, uint8_t startDecimalDepth = 0) const;
 
     uint64_t totalDeaths() const;
     Deaths toLegacyDeaths(bool includeCheated = false) const;

@@ -2971,14 +2971,14 @@ void DTLayer::unsubscribeKeyListener(DTLabel* label) {
     m_keyListeners.erase(label);
 }
 
-void DTLayer::modifyRun(double startPer, int amount, std::optional<int> sessionNumber) {
+void DTLayer::modifyRun(double startPer, int amount, std::optional<int> sessionNumber, uint8_t decimalDepth) {
     if (m_MyLevelStats.isErr()) return;
 
-    auto processRun = [&, amount, startPer, sessionNumber](ComplexDeathMap& data) -> bool {
-        if (!data.adjust(startPer, std::nullopt, amount))
+    auto processRun = [&, amount, startPer, sessionNumber, decimalDepth](ComplexDeathMap& data) -> bool {
+        if (!data.adjust(startPer, std::nullopt, amount, decimalDepth))
             return false;
-        if (amount < 0 && !data.contains(startPer, std::nullopt))
-            modifyNewBest(startPer, false, sessionNumber);
+        if (amount < 0 && !data.containsForModification(startPer, std::nullopt, decimalDepth))
+            modifyNewBest(startPer, false, sessionNumber, decimalDepth);
         return true;
     };
 
@@ -3010,7 +3010,10 @@ void DTLayer::modifyRun(double startPer, int amount, std::optional<int> sessionN
                     firstOKSessTime = SDate;
                 }
 
-                if (!currSess.m_data.m_deaths.contains(startPer, std::nullopt)) continue;
+                auto containsRun = amount < 0
+                    ? currSess.m_data.m_deaths.containsForModification(startPer, std::nullopt, decimalDepth)
+                    : currSess.m_data.m_deaths.contains(startPer, std::nullopt);
+                if (!containsRun) continue;
 
                 session = currSess;
                 keyToUse = lvlKey;
@@ -3059,11 +3062,11 @@ void DTLayer::modifyRun(double startPer, int amount, std::optional<int> sessionN
         }
     }
 }
-void DTLayer::modifyRun(double startPer, double endPer, int amount, std::optional<int> sessionNumber) {
+void DTLayer::modifyRun(double startPer, double endPer, int amount, std::optional<int> sessionNumber, uint8_t startDecimalDepth, uint8_t endDecimalDepth) {
     if (m_MyLevelStats.isErr()) return;
 
-    auto processRun = [&, amount, startPer, endPer](ComplexDeathMap& data) -> bool {
-        return data.adjust(endPer, startPer, amount);
+    auto processRun = [&, amount, startPer, endPer, startDecimalDepth, endDecimalDepth](ComplexDeathMap& data) -> bool {
+        return data.adjust(endPer, startPer, amount, endDecimalDepth, startDecimalDepth);
     };
 
     if (sessionNumber.has_value()) {
@@ -3094,7 +3097,10 @@ void DTLayer::modifyRun(double startPer, double endPer, int amount, std::optiona
                     firstOKSessTime = SDate;
                 }
 
-                if (!currSess.m_data.m_runs.contains(endPer, startPer)) continue;
+                auto containsRun = amount < 0
+                    ? currSess.m_data.m_runs.containsForModification(endPer, startPer, endDecimalDepth, startDecimalDepth)
+                    : currSess.m_data.m_runs.contains(endPer, startPer);
+                if (!containsRun) continue;
 
                 session = currSess;
                 keyToUse = lvlKey;
@@ -3143,7 +3149,7 @@ void DTLayer::modifyRun(double startPer, double endPer, int amount, std::optiona
     }
 }
 
-void DTLayer::modifyNewBest(double percent, bool makeTrue, std::optional<int> sessionNumber) {
+void DTLayer::modifyNewBest(double percent, bool makeTrue, std::optional<int> sessionNumber, uint8_t decimalDepth) {
     if (m_MyLevelStats.isErr()) return;
 
     auto parsedPercent = ComplexPercent::fromPercent(percent);
@@ -3151,7 +3157,18 @@ void DTLayer::modifyNewBest(double percent, bool makeTrue, std::optional<int> se
         log::error("Failed to modify new best at invalid percent {}: {}", percent, parsedPercent.unwrapErr());
         return;
     }
-    percent = parsedPercent.unwrap().asPercent();
+    auto parsed = parsedPercent.unwrap();
+    percent = parsed.asPercent();
+
+    auto findMatchingBest = [requested = parsed, decimalDepth](NewBests& bests) {
+        return std::find_if(bests.begin(), bests.end(), [requested, decimalDepth](double best) {
+            auto candidate = ComplexPercent::fromPercent(best);
+            if (candidate.isErr())
+                return false;
+
+            return candidate.unwrap().matchesPrefix(requested, decimalDepth);
+        });
+    };
 
     auto processBest = [&, percent, makeTrue](NewBests& bests) -> bool {
         if (makeTrue) {
@@ -3160,9 +3177,9 @@ void DTLayer::modifyNewBest(double percent, bool makeTrue, std::optional<int> se
             bests.insert(percent);
         }
         else {
-            if (!bests.contains(percent)) return true;
-
-            bests.erase(percent);
+            auto matchingBest = findMatchingBest(bests);
+            if (matchingBest != bests.end())
+                bests.erase(matchingBest);
         }
 
         return true;
@@ -3196,7 +3213,10 @@ void DTLayer::modifyNewBest(double percent, bool makeTrue, std::optional<int> se
                     firstOKSessTime = SDate;
                 }
 
-                if (!currSess.m_data.m_newBests.contains(percent)) continue;
+                auto containsBest = makeTrue
+                    ? currSess.m_data.m_newBests.contains(percent)
+                    : findMatchingBest(currSess.m_data.m_newBests) != currSess.m_data.m_newBests.end();
+                if (!containsBest) continue;
 
                 session = currSess;
                 keyToUse = lvlKey;

@@ -38,6 +38,22 @@ bool ComplexPercent::isValid() const {
     return m_units >= std::numeric_limits<Units>::min() + unitsPerPercent && m_units <= std::numeric_limits<Units>::max() - unitsPerPercent;
 }
 
+bool ComplexPercent::matchesPrefix(const ComplexPercent& requested, uint8_t decimalDepth) const {
+    auto factor = unitsPerPercent;
+    auto depth = std::min(decimalDepth, maxDecimalDepth);
+    while (depth > 0) {
+        factor /= 10;
+        depth--;
+    }
+
+    auto lower = requested.m_units / factor;
+    if (requested.m_units % factor < 0)
+        lower--;
+    lower *= factor;
+
+    return m_units >= lower && m_units < lower + factor;
+}
+
 Result<ComplexDeathMap> ComplexDeathMap::fromLegacy(const Deaths& deaths, bool runKeys) {
     ComplexDeathMap result;
 
@@ -206,7 +222,7 @@ Result<ComplexDeathSummary> ComplexDeathMap::getComplexDeath(int percent) const 
     return getComplexDeath(static_cast<double>(percent), 0);
 }
 
-bool ComplexDeathMap::adjust(double endPercent, std::optional<double> startPercent, int amount) {
+bool ComplexDeathMap::adjust(double endPercent, std::optional<double> startPercent, int amount, uint8_t endDecimalDepth, uint8_t startDecimalDepth) {
     if (amount == 0)
         return true;
 
@@ -232,20 +248,46 @@ bool ComplexDeathMap::adjust(double endPercent, std::optional<double> startPerce
     }
 
     auto required = static_cast<uint64_t>(-static_cast<int64_t>(amount));
-    Run key{
-        end.m_units,
-        start ? std::optional<ComplexPercent::Units>(start->m_units) : std::nullopt
-    };
-    auto it = m_records.find(key);
-    if (it == m_records.end() || it->second.m_deaths < required)
+    std::vector<Storage::iterator> matchingRecords;
+    uint64_t matchedDeaths = 0;
+    for (auto it = m_records.begin(); it != m_records.end(); it++) {
+        auto recordEnd = ComplexPercent{
+            .m_units = it->first.first
+        };
+        if (!recordEnd.matchesPrefix(end, endDecimalDepth))
+            continue;
+        if (start.has_value()) {
+            if (!it->first.second.has_value())
+                continue;
+            auto recordStart = ComplexPercent{
+                .m_units = it->first.second.value()
+            };
+            if (!recordStart.matchesPrefix(start.value(), startDecimalDepth))
+                continue;
+        }
+        else if (it->first.second.has_value()) {
+            continue;
+        }
+
+        matchingRecords.push_back(it);
+        matchedDeaths += std::min(it->second.m_deaths, required - matchedDeaths);
+        if (matchedDeaths == required)
+            break;
+    }
+
+    if (matchedDeaths < required)
         return false;
 
-    it->second.m_deaths -= required;
-    auto occurrencesToRemove = std::min<uint64_t>(required, it->second.m_occurrences.size());
-    it->second.m_occurrences.resize(it->second.m_occurrences.size() - occurrencesToRemove);
+    for (auto it : matchingRecords) {
+        auto removed = std::min(required, it->second.m_deaths);
+        it->second.m_deaths -= removed;
+        auto occurrencesToRemove = std::min<uint64_t>(removed, it->second.m_occurrences.size());
+        it->second.m_occurrences.resize(it->second.m_occurrences.size() - occurrencesToRemove);
 
-    if (it->second.m_deaths == 0)
-        m_records.erase(it);
+        required -= removed;
+        if (it->second.m_deaths == 0)
+            m_records.erase(it);
+    }
 
     return true;
 }
@@ -268,6 +310,38 @@ bool ComplexDeathMap::contains(double endPercent, std::optional<double> startPer
     }
 
     return m_records.contains({end.unwrap().m_units, startUnits});
+}
+
+bool ComplexDeathMap::containsForModification(double endPercent, std::optional<double> startPercent, uint8_t endDecimalDepth, uint8_t startDecimalDepth) const {
+    auto end = ComplexPercent::fromPercent(endPercent);
+    if (end.isErr())
+        return false;
+
+    std::optional<ComplexPercent> start;
+    if (startPercent.has_value()) {
+        auto parsedStart = ComplexPercent::fromPercent(startPercent.value());
+        if (parsedStart.isErr())
+            return false;
+        start = parsedStart.unwrap();
+    }
+
+    for (const auto& [key, _] : m_records) {
+        auto recordEnd = ComplexPercent{ .m_units = key.first };
+        if (!recordEnd.matchesPrefix(end.unwrap(), endDecimalDepth))
+            continue;
+        if (start.has_value()) {
+            if (key.second.has_value()) {
+                auto recordStart = ComplexPercent{ .m_units = key.second.value() };
+                if (recordStart.matchesPrefix(start.value(), startDecimalDepth))
+                    return true;
+            }
+        }
+        else if (!key.second.has_value()) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 uint64_t ComplexDeathMap::totalDeaths() const {

@@ -1623,11 +1623,11 @@ void StatsManager::logDeath(double percent, bool instantSave) {
     auto exactPercent = parsedPercent.unwrap();
     const auto bestPercent = exactPercent.asPercent();
     double overallBest = -1;
+    ComplexDeathOccurrence occurrence;
+    occurrence.m_runEndTimestamp = static_cast<time_t>(getNowSeconds());
 
     if (currentFrom0.has_value()) {
         auto& val = currentFrom0.value();
-        ComplexDeathOccurrence occurrence;
-        occurrence.m_runEndTimestamp = static_cast<time_t>(getNowSeconds());
         auto recordResult = val.m_deaths.recordDeath(exactPercent, std::nullopt, occurrence);
         if (recordResult.isErr())
             log::error("Failed to record death at {}%: {}", percent, recordResult.unwrapErr());
@@ -1642,6 +1642,12 @@ void StatsManager::logDeath(double percent, bool instantSave) {
     auto session = StatsManager::getCurrentSession();
     if (session != nullptr) {
         // log::info("logging death {} to session {}", percentKey, session->m_sessionStartDate);
+
+        if (session->m_dataIsOverride) {
+            auto recordResult = session->m_data.m_deaths.recordDeath(exactPercent, std::nullopt, occurrence);
+            if (recordResult.isErr())
+                log::error("Failed to record death at {}% in session: {}", percent, recordResult.unwrapErr());
+        }
 
         int sessionBest = -1;
         if (session->m_data.m_newBests.size() != 0) sessionBest = *session->m_data.m_newBests.rbegin();
@@ -1714,6 +1720,16 @@ void StatsManager::logRun(const Run& run, bool instantSave) {
     auto session = StatsManager::getCurrentSession();
     if (session != nullptr) {
         // log::info("logging run {}-{} to session {}", run.m_start.value(), run.m_end, session->m_sessionStartDate);
+
+        if (session->m_dataIsOverride) {
+            auto recordResult = session->m_data.m_runs.recordDeath(
+                endPercent.unwrap(),
+                startPercent.unwrap(),
+                occurrence
+            );
+            if (recordResult.isErr())
+                log::error("Failed to record run in session: {}", recordResult.unwrapErr());
+        }
     }
 
     if (currentFrom0.has_value()) {

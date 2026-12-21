@@ -19,6 +19,7 @@ public:
 
 private:
     bool setup() override;
+    static uint8_t decimalDepthForInput(const std::string& value);
 
     DTLabel* m_myLabel;
 
@@ -61,8 +62,12 @@ private:
     
     double m_currentStartRunToAdd = 0;
     double m_currentEndRunToAdd = 0;
+    uint8_t m_currentF0DecimalDepth = 0;
+    uint8_t m_currentStartRunDecimalDepth = 0;
+    uint8_t m_currentEndRunDecimalDepth = 0;
 
     double m_currentNBToAdd = 0;
+    uint8_t m_currentNBDecimalDepth = 0;
 
     SwitcherButton* m_sessLvlSwitcher;
     SimpleToggler* m_runF0Toggler;
