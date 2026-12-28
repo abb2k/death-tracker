@@ -1176,7 +1176,7 @@ Result<> StatsManager::syncRobtopSessionTracker(
 
     level->m_sessionLogDirty = level->m_sessionLogDirty || changed;
 
-    if (changed)
+    if (changed && level->m_levelType != GJLevelType::Editor && level->m_levelType != GJLevelType::Main)
         GameLevelManager::sharedState()->saveLevel(level);
 
     return Ok();
@@ -1355,7 +1355,7 @@ Result<> StatsManager::updateRobtopDeathTracker(GJGameLevel* level, const Robtop
         changed = true;
     }
 
-    if (changed)
+    if (changed && level->m_levelType != GJLevelType::Editor && level->m_levelType != GJLevelType::Main)
         GameLevelManager::sharedState()->saveLevel(level);
 
     if (level == currentLevel && currentSession.has_value() && currentSession->m_sessionStartDate > 0) {

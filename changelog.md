@@ -1,5 +1,8 @@
 # Changelog
 
+## v3.1.6
+- no saved level stat duping (temporary fix)
+
 ## v3.1.5
 - fixed duplicating attempts due to death tracker sync (hopefully (pls))
 - added the 'c' start percent option to best runs on overlay labels to display best runs from current played startpos
